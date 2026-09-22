@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { api, ChatQueryResponse } from '../services/api';
+import { api, ChatQueryResponse, SourceCitation } from '../services/api';
 import { Modal } from '../components/Modal';
 import {
   Send,
@@ -68,6 +68,29 @@ const MarkdownResponse: React.FC<{ content: string }> = ({ content }) => (
   </div>
 );
 
+const stripProvenanceFromAnswer = (content: string): string =>
+  content
+    .replace(/\s*\((?:conforme|documento|fonte)[^)]*\)\.?/gi, '')
+    .replace(/\s*\[\d+\]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+const selectVisibleSources = (sources: SourceCitation[]): SourceCitation[] => {
+  const unique = sources.filter((source, index, all) =>
+    index === all.findIndex((candidate) =>
+      candidate.file_name === source.file_name && (candidate.url || candidate.link) === (source.url || source.link)
+    )
+  );
+  const curated = unique.filter((source) => /base de conhecimento curada/i.test(source.file_name));
+  if (curated.length > 0) return curated;
+
+  const scored = unique.filter((source) => typeof source.similarity === 'number');
+  if (scored.length === 0) return unique;
+  const maxSimilarity = Math.max(...scored.map((source) => source.similarity || 0));
+  return unique.filter((source) =>
+    typeof source.similarity !== 'number' || (source.similarity || 0) >= maxSimilarity - 0.03
+  );
+};
 const getCuratedSourceLabel = (ragData: ChatQueryResponse): string | null => {
   const data = ragData as ChatQueryResponse & {
     curation_reviewer_name?: string;
@@ -318,7 +341,7 @@ export const ChatScreen: React.FC = () => {
 
                   {/* Conteúdo da Resposta */}
                   <div className="message-body" style={{ fontSize: '15px', lineHeight: 1.6 }}>
-                    <MarkdownResponse content={interaction.answer} />
+                    <MarkdownResponse content={stripProvenanceFromAnswer(interaction.answer)} />
                   </div>
 
                   {/* Fonte principal da resposta; a lista técnica de fontes não é exibida no chat. */}
@@ -328,8 +351,8 @@ export const ChatScreen: React.FC = () => {
                       {getCuratedSourceLabel(interaction.ragData) ? (
                         getCuratedSourceLabel(interaction.ragData)
                       ) : (
-                        interaction.ragData.sources.map((src, idx) => {
-                          const href = src.url || src.link;
+                        selectVisibleSources(interaction.ragData.sources).map((src, idx) => {
+                          const href = src.url || src.link || src.web_view_link;
                           return (
                             <React.Fragment key={`${src.file_name}-${idx}`}>
                               {idx > 0 && ' · '}

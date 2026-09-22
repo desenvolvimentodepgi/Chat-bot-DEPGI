@@ -29,6 +29,7 @@ export interface SourceCitation {
   snippet?: string;
   url?: string;
   link?: string;
+  web_view_link?: string;
 }
 
 export interface ChatQueryResponse {
