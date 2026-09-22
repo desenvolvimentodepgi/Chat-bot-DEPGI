@@ -78,12 +78,10 @@ const stripProvenanceFromAnswer = (content: string): string =>
 const selectVisibleSources = (sources: SourceCitation[]): SourceCitation[] => {
   const unique = sources.filter((source, index, all) =>
     index === all.findIndex((candidate) =>
-      candidate.file_name === source.file_name && (candidate.url || candidate.link) === (source.url || source.link)
+      candidate.file_name === source.file_name &&
+      (candidate.url || candidate.link || candidate.web_view_link) === (source.url || source.link || source.web_view_link)
     )
   );
-  const curated = unique.filter((source) => /base de conhecimento curada/i.test(source.file_name));
-  if (curated.length > 0) return curated;
-
   const scored = unique.filter((source) => typeof source.similarity === 'number');
   if (scored.length === 0) return unique;
   const maxSimilarity = Math.max(...scored.map((source) => source.similarity || 0));
