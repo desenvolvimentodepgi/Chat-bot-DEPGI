@@ -52,3 +52,6 @@ chunks_inspect.txt
 p1_chunks.json
 rag_results.txt
 *_results.json
+eval_results*.json
+failover_lifecycle_results.json
+rag_battery_comparison_results.json
