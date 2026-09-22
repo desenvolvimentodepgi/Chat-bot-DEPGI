@@ -1,0 +1,472 @@
+openapi: 3.1.0
+info:
+  title: Bot Institucional EMSERH - Auth & RBAC API
+  version: 1.0.0
+  description: Endpoints de autenticação, perfis de usuário, gestão de administradores e auditoria (Etapa 1).
+
+servers:
+  - url: http://127.0.0.1:8000/api/v1
+    description: Servidor de desenvolvimento local
+
+paths:
+  /auth/signup:
+    post:
+      summary: Cadastro de novo colaborador
+      description: Registra um novo colaborador com e-mail institucional @emserh.ma.gov.br e dados de perfil.
+      operationId: signupUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+      responses:
+        '201':
+          description: Cadastro realizado com sucesso. E-mail de confirmação despachado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupResponse'
+        '400':
+          description: Domínio não autorizado ou dados inválidos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      summary: Autenticação de colaborador
+      description: Realiza login via Supabase Auth e retorna JWT de sessão.
+      operationId: loginUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login bem-sucedido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: Credenciais incorretas ou conta pendente/desativada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/recover-password:
+    post:
+      summary: Solicitação de recuperação de senha
+      description: Dispara e-mail com link temporário de 24 horas para redefinição de senha.
+      operationId: recoverPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverPasswordRequest'
+      responses:
+        '200':
+          description: Instruções de recuperação despachadas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /auth/me:
+    get:
+      summary: Obter perfil do usuário autenticado
+      description: Retorna os dados cadastrais e perfil de acesso do usuário logado.
+      operationId: getCurrentUser
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Dados do perfil do colaborador
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          description: Token ausente ou inválido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      summary: Atualizar dados pessoais do perfil
+      description: Permite ao usuário alterar nome, setor ou cargo (não permite alterar role nem status).
+      operationId: updateCurrentUser
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Perfil atualizado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          description: Não autenticado
+        '403':
+          description: Tentativa de auto-promoção ou campos restritos
+
+  /admin/invites:
+    post:
+      summary: Convidar novo administrador
+      description: Cria um convite administrativo com expiração em 24h. Restrito a administradores.
+      operationId: inviteAdmin
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminInviteRequest'
+      responses:
+        '201':
+          description: Convite criado e e-mail transacional despachado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminInviteResponse'
+        '403':
+          description: Acesso restrito a administradores
+
+  /admin/users:
+    get:
+      summary: Listar colaboradores cadastrados
+      description: Retorna lista paginada de perfis institucionais. Restrito a administradores.
+      operationId: listUsers
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [user, admin]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, pending, deactivated]
+      responses:
+        '200':
+          description: Lista de colaboradores
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListResponse'
+        '403':
+          description: Acesso restrito a administradores
+
+  /admin/users/{user_id}/role:
+    patch:
+      summary: Promover ou rebaixar papel de usuário
+      description: Altera o papel entre user e admin. Protegido contra desativação do último admin.
+      operationId: changeUserRole
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [user, admin]
+      responses:
+        '200':
+          description: Papel alterado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400':
+          description: Violação de integridade (ex: rebaixar único admin)
+        '403':
+          description: Acesso restrito a administradores
+
+  /admin/users/{user_id}/status:
+    patch:
+      summary: Ativar ou desativar usuário
+      description: Altera o status da conta. Bloqueado caso tente desativar o último admin.
+      operationId: changeUserStatus
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [active, deactivated]
+      responses:
+        '200':
+          description: Status alterado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400':
+          description: Violação de integridade
+        '403':
+          description: Acesso restrito a administradores
+
+  /admin/audit-logs:
+    get:
+      summary: Listar logs de auditoria administrativa
+      description: Retorna o histórico de ações executadas por administradores.
+      operationId: listAuditLogs
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        '200':
+          description: Lista de eventos de auditoria
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditLogEntry'
+        '403':
+          description: Acesso restrito a administradores
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    SignupRequest:
+      type: object
+      required: [email, password, nome, setor, cargo]
+      properties:
+        email:
+          type: string
+          format: email
+          example: colaborador@emserh.ma.gov.br
+        password:
+          type: string
+          format: password
+          minLength: 8
+        nome:
+          type: string
+          example: Maria da Silva
+        setor:
+          type: string
+          example: Diretoria de Planejamento (DEPGI)
+        cargo:
+          type: string
+          example: Analista Administrativo
+
+    SignupResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        status:
+          type: string
+          example: pending
+        message:
+          type: string
+          example: Cadastro recebido. Por favor, confirme o e-mail em até 24 horas.
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+
+    TokenResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          example: bearer
+        expires_in:
+          type: integer
+          example: 3600
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
+    RecoverPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    MessageResponse:
+      type: object
+      properties:
+        message:
+          type: string
+
+    UserProfile:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        nome:
+          type: string
+        setor:
+          type: string
+        cargo:
+          type: string
+        role:
+          type: string
+          enum: [user, admin]
+        status:
+          type: string
+          enum: [active, pending, deactivated]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    UpdateProfileRequest:
+      type: object
+      properties:
+        nome:
+          type: string
+        setor:
+          type: string
+        cargo:
+          type: string
+
+    AdminInviteRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          example: novo.admin@emserh.ma.gov.br
+
+    AdminInviteResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        message:
+          type: string
+          example: Convite de administrador enviado com validade de 24 horas.
+
+    UserListResponse:
+      type: object
+      properties:
+        total:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserProfile'
+
+    AuditLogEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        admin_id:
+          type: string
+          format: uuid
+        action:
+          type: string
+        target_user_id:
+          type: string
+          format: uuid
+        details:
+          type: object
+        ip_address:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ErrorResponse:
+      type: object
+      properties:
+        detail:
+          type: string
+          example: Somente e-mails corporativos @emserh.ma.gov.br sao autorizados.

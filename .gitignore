@@ -1,0 +1,54 @@
+# Ambientes e segredos
+.env
+.env.*
+!.env.example
+*.env
+
+# Credenciais e contas de serviço
+service-account*.json
+google-service-account*.json
+*credentials*.json
+*secret*.json
+*.pem
+*.key
+
+# Relatórios e exportações temporárias
+reports/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+ENV/
+env/
+
+# Builds e empacotamento
+dist/
+build/
+*.egg-info/
+
+# Frontend e dependências
+node_modules/
+.npm/
+
+# IDEs e sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Modelos LLM e pesos locais
+/models/
+*.gguf
+
+# Artefatos de diagn�stico e resultados locais
+scratch/
+chunks_inspect.txt
+p1_chunks.json
+rag_results.txt
+*_results.json

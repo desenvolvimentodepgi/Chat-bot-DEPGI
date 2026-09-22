@@ -1,0 +1,36 @@
+services:
+  llm17:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: emserh-bot-llm17
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./models:/models:ro
+    command:
+      - "--model"
+      - "/models/Qwen3-1.7B-Q4_K_M.gguf"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "--ctx-size"
+      - "4096"
+      - "--temp"
+      - "0.2"
+      - "--n-predict"
+      - "512"
+      - "--parallel"
+      - "1"
+      - "--threads"
+      - "${LLM_THREADS:-6}"
+      - "--reasoning-budget"
+      - "0"
+      - "--n-gpu-layers"
+      - "0"
