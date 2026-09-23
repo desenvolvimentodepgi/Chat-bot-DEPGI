@@ -78,7 +78,7 @@ class CurationService:
             reason = "no_evidence"
 
         # Sanitização de fontes recuperadas para persistência
-        raw_context = resp_dict.get("sources") or resp_dict.get("context") or []
+        raw_context = resp_dict.get("sources") or resp_dict.get("consulted_sources") or resp_dict.get("context") or []
         sanitized_context = []
         if isinstance(raw_context, list):
             for ctx in raw_context:
@@ -99,6 +99,10 @@ class CurationService:
                     "page_number": c_dict.get("page_number"),
                     "slide_number": c_dict.get("slide_number"),
                     "sheet_name": c_dict.get("sheet_name"),
+                    "evidence_id": c_dict.get("evidence_id"),
+                    "chunk_id": c_dict.get("chunk_id"),
+                    "source_document_id": c_dict.get("source_document_id"),
+                    "support_status": c_dict.get("support_status"),
                     "snippet": (c_dict.get("content") or c_dict.get("text") or "")[:500],
                 })
 
@@ -107,6 +111,7 @@ class CurationService:
             "rag_status": rag_status,
             "escalation_status": escalation_status,
             "error": resp_dict.get("error"),
+            "attribution": resp_dict.get("attribution"),
         }
 
         item_data = {
@@ -239,7 +244,7 @@ class CurationService:
         return await self.supabase.update_curation_item(item_id, updates)
 
     async def publish_item(self, item_id: str, reviewer_id: str) -> Dict[str, Any]:
-        """Publica um item aprovado após certificar resposta validada preenchida."""
+        """Publica a curadoria e garante que a resposta validada esteja no índice consultado pelo chat."""
         item = await self.get_item(item_id)
         current_status = item.get("status")
 
@@ -268,17 +273,29 @@ class CurationService:
                 detail="Não é possível publicar item sem resposta validada preenchida.",
             )
 
-        updates: Dict[str, Any] = {
-            "status": STATUS_PUBLISHED,
-            "reviewer_id": reviewer_id,
-            "published_at": datetime.now(timezone.utc).isoformat(),
-        }
+        if current_status == STATUS_PUBLISHED:
+            updated = item
+        else:
+            updates: Dict[str, Any] = {
+                "status": STATUS_PUBLISHED,
+                "reviewer_id": reviewer_id,
+                "published_at": datetime.now(timezone.utc).isoformat(),
+            }
+            updated = await self.supabase.update_curation_item(item_id, updates)
 
-        updated = await self.supabase.update_curation_item(item_id, updates)
-        try:
-            await CurationReindexerService(supabase_client=self.supabase).reindex_items(
-                dry_run=False, single_item_id=item_id, limit=1
+        reindex_result = await CurationReindexerService(
+            supabase_client=self.supabase
+        ).reindex_items(dry_run=False, single_item_id=item_id, limit=1)
+        if (
+            reindex_result.get("error_count", 0) > 0
+            or reindex_result.get("total_found", 0) != 1
+            or reindex_result.get("indexed_count", 0) + reindex_result.get("skipped_count", 0) != 1
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "A resposta foi publicada, mas não foi possível confirmar sua sincronização "
+                    "com o acervo de busca. Corrija a configuração do índice e tente sincronizar novamente."
+                ),
             )
-        except Exception:
-            logger.exception("Falha ao reindexar item publicado %s", item_id)
         return updated

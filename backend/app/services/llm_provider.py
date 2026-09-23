@@ -215,6 +215,8 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         timeout_seconds: Optional[float] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        connect_timeout_seconds: Optional[float] = None,
+        max_retries: int = 0,
     ) -> None:
         settings = get_settings()
         key = api_key or settings.effective_llm_api_key
@@ -227,16 +229,28 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.timeout_seconds = (
             timeout_seconds if timeout_seconds is not None else settings.LLM_TIMEOUT_SECONDS
         )
+        self.connect_timeout_seconds = (
+            connect_timeout_seconds if connect_timeout_seconds is not None else min(5.0, self.timeout_seconds)
+        )
+        self.max_retries = max_retries
         self.temperature = temperature if temperature is not None else settings.LLM_TEMPERATURE
         self.max_tokens = max_tokens if max_tokens is not None else settings.LLM_MAX_TOKENS
         self.provider_type = "openai_compatible"
         self.last_provider_used = "primary"
         self.last_model_name = self.model_name
 
+        self.http_timeout = httpx.Timeout(
+            timeout=self.timeout_seconds,
+            connect=self.connect_timeout_seconds,
+            read=self.timeout_seconds,
+            write=self.timeout_seconds,
+        )
+
         self.client = openai.AsyncOpenAI(
             api_key=self.api_key,
             base_url=self.base_url,
-            timeout=self.timeout_seconds,
+            timeout=self.http_timeout,
+            max_retries=self.max_retries,
         )
 
     def __repr__(self) -> str:
@@ -261,10 +275,16 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 messages=messages,  # type: ignore
                 temperature=temp,
                 max_tokens=tokens,
-                timeout=self.timeout_seconds,
+                timeout=self.http_timeout,
             )
         except openai.APITimeoutError as exc:
+            logger.warning("Tempo limite de geração excedido no provedor LLM.")
             raise LLMTimeoutError("Tempo limite de geração excedido no provedor LLM.") from exc
+        except openai.APIConnectionError as exc:
+            logger.warning("Falha de conexão com o endpoint do provedor LLM.")
+            raise LLMServerUnavailableError(
+                "Falha de conexão com o provedor LLM. Serviço temporariamente indisponível."
+            ) from exc
         except openai.AuthenticationError as exc:
             raise LLMProviderError(
                 "Falha de autenticação no provedor LLM: credenciais inválidas ou expiradas."
@@ -582,6 +602,8 @@ def get_llm_provider(force_refresh: bool = False) -> BaseLLMProvider:
             base_url=settings.effective_llm_base_url,
             model_name=settings.effective_llm_model,
             timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
+            connect_timeout_seconds=min(5.0, settings.LLM_TIMEOUT_SECONDS),
+            max_retries=0,
             temperature=settings.LLM_TEMPERATURE,
             max_tokens=settings.LLM_MAX_TOKENS,
         )

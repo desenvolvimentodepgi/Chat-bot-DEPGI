@@ -2,6 +2,7 @@
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.attribution_fakes import protocol_response
 
 from app.services.llm_provider import (
     BaseLLMProvider,
@@ -26,8 +27,9 @@ class MockLLMProvider(BaseLLMProvider):
         self.last_messages = []
 
     async def generate(self, messages, temperature=None, max_tokens=None):
-        self.last_messages = messages
-        return self.response_text
+        if not messages[0]["content"].startswith("Você verifica suporte documental"):
+            self.last_messages = messages
+        return protocol_response(messages, self.response_text)
 
 
 @pytest.fixture
@@ -92,7 +94,7 @@ async def test_rag_query_preserves_ocr_metadata(mock_ingestion_service):
     ocr_chunk = [
         {
             "id": "chunk_ocr_1",
-            "content": "Missão, Visão e Valores DEPGI. Promover gestão integrada.",
+            "content": "Missão, Visão e Valores DEPGI. Promover gestão integrada. Valores: integridade.",
             "file_name": "Missão, visão e valores.pptx",
             "page_number": None,
             "slide_number": 1,
@@ -180,8 +182,8 @@ async def test_rag_deduplicates_chunks(mock_ingestion_service):
 async def test_rag_conflicted_documents_detection(mock_ingestion_service):
     """Testa classificação de status 'conflicted' quando há divergência entre fontes."""
     chunks = [
-        {"id": "c1", "content": "Prazo de entrega: 15 dias.", "file_name": "Norma_A.pdf", "similarity": 0.82},
-        {"id": "c2", "content": "Prazo de entrega: 30 dias.", "file_name": "Norma_B.pdf", "similarity": 0.80},
+        {"id": "c1", "entity_key": "entrega", "content": "Prazo de entrega: 15 dias.", "file_name": "Norma_A.pdf", "similarity": 0.82},
+        {"id": "c2", "entity_key": "entrega", "content": "Prazo de entrega: 30 dias.", "file_name": "Norma_B.pdf", "similarity": 0.80},
     ]
     mock_ingestion_service.search_similar_chunks = AsyncMock(return_value=chunks)
     # LLM identifica e expressa o conflito conforme instruído no prompt
@@ -235,3 +237,39 @@ async def test_rag_limits_context_to_top_k(mock_ingestion_service):
     assert "--- FONTE [2] ---" in user_prompt
     assert "--- FONTE [3] ---" in user_prompt
     assert "--- FONTE [4] ---" not in user_prompt
+
+
+@pytest.mark.anyio
+async def test_rag_excludes_unrelated_curated_chunk(mock_ingestion_service):
+    curated = {
+        "id": "curated-1",
+        "method": "curation",
+        "content": "[CONTEÚDO CURADO - BASE DE CONHECIMENTO DEPGI/EMSERH]\nOrigem: Curadoria Institucional | Item: curated-1 | Hash: h\nDúvida do Colaborador: Qual a cor da Sala?\nResposta Validada: A cor da Sala é AZUL\nCurador/Revisor: ID=u1 | Nome=Maria Silva | Setor=DEPGI",
+        "file_name": "Base de Conhecimento Curada - DEPGI",
+        "similarity": 0.88,
+    }
+    mock_ingestion_service.search_similar_chunks = AsyncMock(return_value=[curated])
+    llm = MockLLMProvider("Resposta documental")
+    rag = RagService(ingestion_service=mock_ingestion_service, llm_provider=llm)
+    res = await rag.answer_query("Qual a visão da DEPGI?")
+    assert res.grounding_status == "unanswered"
+    assert res.sources == []
+    assert not llm.last_messages
+
+
+@pytest.mark.anyio
+async def test_rag_preserves_curated_reviewer_contract(mock_ingestion_service):
+    curated = {
+        "id": "curated-1",
+        "method": "curation",
+        "content": "[CONTEÚDO CURADO - BASE DE CONHECIMENTO DEPGI/EMSERH]\nOrigem: Curadoria Institucional | Item: curated-1 | Hash: h\nDúvida do Colaborador: Qual a cor da Sala?\nResposta Validada: A cor da Sala é AZUL\nCurador/Revisor: ID=u1 | Nome=Maria Silva | Setor=DEPGI",
+        "file_name": "Base de Conhecimento Curada - DEPGI",
+        "similarity": 0.88,
+    }
+    mock_ingestion_service.search_similar_chunks = AsyncMock(return_value=[curated])
+    rag = RagService(ingestion_service=mock_ingestion_service, llm_provider=MockLLMProvider("A cor é AZUL."))
+    res = await rag.answer_query("Qual a cor da Sala?")
+    assert res.curation_item_id == "curated-1"
+    assert res.curation_reviewer_name == "Maria Silva"
+    assert res.curation_reviewer_sector == "DEPGI"
+    assert res.sources[0].is_curated is True

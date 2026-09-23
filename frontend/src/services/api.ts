@@ -30,6 +30,15 @@ export interface SourceCitation {
   url?: string;
   link?: string;
   web_view_link?: string;
+  is_curated?: boolean;
+  curation_item_id?: string | null;
+  curation_reviewer_name?: string | null;
+  curation_reviewer_sector?: string | null;
+  evidence_id?: string | null;
+  support_status?: 'verified' | null;
+  supporting_quotes?: string[];
+  source_document_id?: string | null;
+  chunk_id?: string | null;
 }
 
 export interface ChatQueryResponse {
@@ -37,6 +46,11 @@ export interface ChatQueryResponse {
   answer: string;
   grounding_status: 'answered' | 'unanswered' | 'processing_error' | string;
   sources: SourceCitation[];
+  consulted_sources?: SourceCitation[];
+  attribution?: {
+    status: 'not_attempted' | 'verified' | 'rejected' | 'abstained';
+    reason?: string | null;
+  };
   similarity_scores: number[];
   model_name: string;
   latency_ms?: number;
@@ -130,13 +144,34 @@ export const api = {
   },
 
   // 2. Chat RAG
-  queryChat: async (query: string, token: string, sessionId?: string): Promise<ChatQueryResponse> => {
-    const res = await fetch('/api/v1/chat/query', {
-      method: 'POST',
-      headers: getHeaders(token),
-      body: JSON.stringify({ query, session_id: sessionId }),
-    });
-    return handleResponse<ChatQueryResponse>(res);
+  queryChat: async (
+    query: string,
+    token: string,
+    sessionId?: string,
+    timeoutMs: number = 60000
+  ): Promise<ChatQueryResponse> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch('/api/v1/chat/query', {
+        method: 'POST',
+        headers: getHeaders(token),
+        body: JSON.stringify({ query, session_id: sessionId }),
+        signal: controller.signal,
+      });
+      return await handleResponse<ChatQueryResponse>(res);
+    } catch (err: any) {
+      if (err.name === 'AbortError') {
+        throw new ApiError(
+          'Tempo limite de resposta excedido (60s). O serviço demorou muito para responder.',
+          408
+        );
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   flagResponse: async (

@@ -409,7 +409,11 @@ async def test_failover_in_rag_service_preserves_citations():
     fallback.model_name = "fallback-qwen-1.7b"
     fallback.last_model_name = "fallback-qwen-1.7b"
     fallback.generate = AsyncMock(
-        return_value="Segundo o Manual.pdf (Página 3), a integridade é coordenada pela DEPGI."
+        side_effect=[
+            '{"claims":[{"text":"A política de integridade institucional é coordenada pela DEPGI.",'
+            '"citations":[{"evidence_id":"1","quote":"A política de integridade institucional é coordenada pela DEPGI."}]}]}',
+            '{"checks":[{"citation_id":"C1","supported":true}]}',
+        ]
     )
 
     failover = FailoverLLMProvider(primary_provider=primary, fallback_provider=fallback)
@@ -421,6 +425,8 @@ async def test_failover_in_rag_service_preserves_citations():
     assert res.model_name == "fallback-qwen-1.7b"
     assert len(res.sources) == 1
     assert res.sources[0].file_name == "MAN-0001-Manual.pdf"
+    assert res.sources[0].support_status == "verified"
+    assert fallback.generate.await_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -717,6 +723,46 @@ async def test_openai_compatible_provider_http_error_mapping():
         )
         with pytest.raises(LLMServerUnavailableError, match="temporariamente indisponível"):
             await provider.generate([{"role": "user", "content": "Pergunta"}])
+
+
+@pytest.mark.anyio
+async def test_openai_compatible_provider_connection_error_mapping():
+    """Testa mapeamento de APIConnectionError para LLMServerUnavailableError com sanitização."""
+    conn_err = openai.APIConnectionError(
+        message="Connection refused to http://127.0.0.1:54321",
+        request=MagicMock(),
+    )
+    with patch("openai.AsyncOpenAI") as mock_openai_cls:
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(side_effect=conn_err)
+        mock_openai_cls.return_value = mock_client
+
+        provider = OpenAICompatibleProvider(api_key="mock-key")
+        provider.client = mock_client
+
+        with pytest.raises(LLMServerUnavailableError, match="Falha de conexão com o provedor LLM"):
+            await provider.generate([{"role": "user", "content": "Pergunta"}])
+
+
+def test_openai_compatible_provider_granular_timeout_and_retries():
+    """Testa se OpenAICompatibleProvider configura httpx.Timeout granular e max_retries=0."""
+    with patch("openai.AsyncOpenAI") as mock_openai_cls:
+        provider = OpenAICompatibleProvider(
+            api_key="mock-key",
+            timeout_seconds=25.0,
+            connect_timeout_seconds=4.0,
+            max_retries=0,
+        )
+        assert provider.timeout_seconds == 25.0
+        assert provider.connect_timeout_seconds == 4.0
+        assert provider.max_retries == 0
+        assert provider.http_timeout.connect == 4.0
+        assert provider.http_timeout.read == 25.0
+
+        mock_openai_cls.assert_called_once()
+        _, kwargs = mock_openai_cls.call_args
+        assert kwargs.get("max_retries") == 0
+        assert kwargs.get("timeout") == provider.http_timeout
 
 
 def test_openai_compatible_provider_no_fallback_by_default():

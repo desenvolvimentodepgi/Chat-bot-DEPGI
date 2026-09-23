@@ -3,6 +3,8 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from app.models.retrieval import EvidenceConflict, QueryType, RetrievalDiagnostics
+from app.models.attribution import AttributionDiagnostics
 
 
 def validate_emserh_domain(v: str) -> str:
@@ -249,6 +251,13 @@ class ChatQueryResponse(BaseModel):
     latency_ms: Optional[float] = None
     escalation_status: Optional[str] = None
     curation_item_id: Optional[str] = None
+    curation_reviewer_name: Optional[str] = None
+    curation_reviewer_sector: Optional[str] = None
+    query_type: QueryType = "unknown"
+    retrieval: RetrievalDiagnostics = Field(default_factory=RetrievalDiagnostics)
+    conflicts: List[EvidenceConflict] = Field(default_factory=list)
+    consulted_sources: List[Dict[str, Any]] = Field(default_factory=list)
+    attribution: AttributionDiagnostics = Field(default_factory=AttributionDiagnostics)
 
 
 class ChatFlagRequest(BaseModel):

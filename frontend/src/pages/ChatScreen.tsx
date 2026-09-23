@@ -70,23 +70,19 @@ const MarkdownResponse: React.FC<{ content: string }> = ({ content }) => (
 
 const stripProvenanceFromAnswer = (content: string): string =>
   content
+    .replace(/\s*\*?Fonte\s*:\s*[^\n*]+\*?/gi, '')
     .replace(/\s*\((?:conforme|documento|fonte)[^)]*\)\.?/gi, '')
     .replace(/\s*\[\d+\]/g, '')
+    .replace(/\*{1,3}/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
 const selectVisibleSources = (sources: SourceCitation[]): SourceCitation[] => {
-  const unique = sources.filter((source, index, all) =>
+  return sources.filter((source) => source.support_status === 'verified').filter((source, index, all) =>
     index === all.findIndex((candidate) =>
       candidate.file_name === source.file_name &&
       (candidate.url || candidate.link || candidate.web_view_link) === (source.url || source.link || source.web_view_link)
     )
-  );
-  const scored = unique.filter((source) => typeof source.similarity === 'number');
-  if (scored.length === 0) return unique;
-  const maxSimilarity = Math.max(...scored.map((source) => source.similarity || 0));
-  return unique.filter((source) =>
-    typeof source.similarity !== 'number' || (source.similarity || 0) >= maxSimilarity - 0.03
   );
 };
 const getCuratedSourceLabel = (ragData: ChatQueryResponse): string | null => {
@@ -94,8 +90,13 @@ const getCuratedSourceLabel = (ragData: ChatQueryResponse): string | null => {
     curation_reviewer_name?: string;
     curation_reviewer_sector?: string;
   };
-  if (!data.curation_reviewer_name && !data.curation_reviewer_sector) return null;
-  return `Base de Conhecimento Curada - DEPGI realizada pelo usuário ${data.curation_reviewer_name || 'não informado'} - Setor ${data.curation_reviewer_sector || 'não informado'}`;
+  const visibleSources = selectVisibleSources(data.sources || []);
+  const curatedSource = visibleSources.length > 0 && visibleSources.every((source) => source.is_curated);
+  if (!data.curation_item_id || !curatedSource) return null;
+  const reviewer = data.curation_reviewer_name && data.curation_reviewer_sector
+    ? `Avaliado e Respondido por ${data.curation_reviewer_name} - ${data.curation_reviewer_sector}`
+    : 'Avaliado e Respondido por curador institucional';
+  return `Base de Conhecimento Curada - DEPGI · ${reviewer}`;
 };
 
 export const ChatScreen: React.FC = () => {
@@ -160,7 +161,11 @@ export const ChatScreen: React.FC = () => {
         return next;
       });
     } catch (err: any) {
-      setErrorMsg(err.message || 'Ocorreu um erro ao consultar o assistente institucional.');
+      if (err.name === 'AbortError' || err.status === 408 || (typeof err.message === 'string' && err.message.includes('Tempo limite'))) {
+        setErrorMsg('O serviço demorou muito para responder. Tempo limite excedido. Por favor, tente novamente.');
+      } else {
+        setErrorMsg(err.message || 'Ocorreu um erro ao consultar o assistente institucional.');
+      }
     } finally {
       setLoading(false);
       setPendingQuery(null);
@@ -321,7 +326,7 @@ export const ChatScreen: React.FC = () => {
                           className={`status-badge ${interaction.ragData.grounding_status}`}
                           data-testid="grounding-badge"
                         >
-                          {interaction.ragData.grounding_status === 'answered' ? 'Fundamentada' : interaction.ragData.grounding_status === 'conversational' ? 'Conversacional' : 'Não Fundamentada'}
+                          {interaction.ragData.grounding_status === 'conflicted' ? 'Fontes divergentes' : interaction.ragData.grounding_status === 'answered' && interaction.ragData.attribution?.status === 'verified' ? 'Fundamentada' : interaction.ragData.grounding_status === 'conversational' ? 'Conversacional' : 'Não Fundamentada'}
                         </span>
 
                         {interaction.ragData.similarity_scores?.[0] && (
@@ -339,11 +344,11 @@ export const ChatScreen: React.FC = () => {
 
                   {/* Conteúdo da Resposta */}
                   <div className="message-body" style={{ fontSize: '15px', lineHeight: 1.6 }}>
-                    <MarkdownResponse content={stripProvenanceFromAnswer(interaction.answer)} />
+                    <MarkdownResponse content={interaction.ragData.attribution?.status === 'verified' ? interaction.answer : stripProvenanceFromAnswer(interaction.answer)} />
                   </div>
 
-                  {/* Fonte principal da resposta; a lista técnica de fontes não é exibida no chat. */}
-                  {interaction.ragData?.grounding_status === 'answered' && interaction.ragData.sources?.length > 0 && (
+                  {/* Apenas fontes com suporte validado; consultadas ficam no diagnóstico. */}
+                  {['answered', 'conflicted'].includes(interaction.ragData?.grounding_status) && interaction.ragData.attribution?.status === 'verified' && selectVisibleSources(interaction.ragData.sources || []).length > 0 && (
                     <div className="response-source" data-testid="response-source">
                       <strong>Fonte:</strong>{' '}
                       {getCuratedSourceLabel(interaction.ragData) ? (

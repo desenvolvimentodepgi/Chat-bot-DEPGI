@@ -29,10 +29,12 @@ describe('ChatScreen Component', () => {
       query: 'Qual o horário do SGQ?',
       answer: 'O **Sistema de Gestão da Qualidade** funciona das 08h às 18h segundo o manual.',
       grounding_status: 'answered',
+      attribution: { status: 'verified' },
       similarity_scores: [0.89],
       model_name: 'qwen3-4b',
       sources: [
         {
+          support_status: 'verified',
           file_name: 'MAN-0001-Manual do SGQ_Rev04.pdf',
           similarity: 0.89,
           page_number: 12,
@@ -70,6 +72,7 @@ describe('ChatScreen Component', () => {
       query: 'Ouvidoria funciona nos sábados?',
       answer: 'A ouvidoria atende normalmente aos sábados.',
       grounding_status: 'answered',
+      attribution: { status: 'verified' },
       similarity_scores: [0.72],
       model_name: 'qwen3-4b',
       sources: [],
@@ -125,10 +128,12 @@ describe('ChatScreen Component', () => {
       query: 'Qual é o procedimento para aquisição de insumos?',
       answer: 'A aquisição de insumos segue o fluxo do manual de suprimentos SUP-002.',
       grounding_status: 'answered',
+      attribution: { status: 'verified' },
       similarity_scores: [0.94],
       model_name: 'qwen3-4b',
       sources: [
         {
+          support_status: 'verified',
           file_name: 'SUP-002-Manual de Suprimentos.pdf',
           similarity: 0.94,
           page_number: 4,
@@ -181,10 +186,12 @@ describe('ChatScreen Component', () => {
         query: `Pergunta número ${i}`,
         answer: `Resposta correspondente ${i}`,
         grounding_status: 'answered',
+        attribution: { status: 'verified' },
         similarity_scores: [0.85],
         model_name: 'qwen3-4b',
         sources: [
           {
+            support_status: 'verified',
             file_name: `doc-${i}.pdf`,
             similarity: 0.85,
             page_number: i,
@@ -232,10 +239,12 @@ describe('ChatScreen Component', () => {
         query: `Pergunta número ${i}`,
         answer: `Resposta correspondente ${i}`,
         grounding_status: 'answered',
+        attribution: { status: 'verified' },
         similarity_scores: [0.85],
         model_name: 'qwen3-4b',
         sources: [
           {
+            support_status: 'verified',
             file_name: `doc-${i}.pdf`,
             similarity: 0.85,
             page_number: i,
@@ -287,6 +296,7 @@ describe('ChatScreen Component', () => {
       query: 'Pergunta válida anterior',
       answer: 'Resposta válida preservada',
       grounding_status: 'answered',
+      attribution: { status: 'verified' },
       similarity_scores: [0.9],
       model_name: 'qwen3-4b',
       sources: [],
@@ -320,5 +330,37 @@ describe('ChatScreen Component', () => {
     expect(screen.getByText('Pergunta válida anterior')).toBeInTheDocument();
     expect(screen.getByText('Resposta válida preservada')).toBeInTheDocument();
     expect(screen.getByTestId('history-counter')).toHaveTextContent('1 de 5');
+  });
+
+  it('trata timeout e AbortError com mensagem clara e encerra o estado de loading', async () => {
+    setupAuth();
+
+    render(
+      <AuthProvider>
+        <ChatScreen />
+      </AuthProvider>
+    );
+
+    const input = screen.getByPlaceholderText(/Digite sua dúvida institucional/i);
+    const sendBtn = screen.getByRole('button', { name: /Consultar/i });
+
+    // Simula AbortError decorrente do AbortController / timeout
+    const abortError = new Error('Tempo limite de resposta excedido (60s). O serviço demorou muito para responder.');
+    abortError.name = 'AbortError';
+    vi.spyOn(api, 'queryChat').mockRejectedValueOnce(abortError);
+
+    fireEvent.change(input, { target: { value: 'Pergunta que sofre timeout' } });
+    fireEvent.click(sendBtn);
+
+    // Deve exibir a mensagem clara de tempo limite
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /O serviço demorou muito para responder\. Tempo limite excedido\. Por favor, tente novamente\./i
+      );
+    });
+
+    // Deve encerrar o loading e reabilitar o input para nova tentativa
+    expect(screen.queryByText(/Processando consulta/i)).not.toBeInTheDocument();
+    expect(input).not.toBeDisabled();
   });
 });

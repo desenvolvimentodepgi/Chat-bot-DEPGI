@@ -14,13 +14,18 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
+from app.models.attribution import AttributionDiagnostics
+from app.services.attribution import GENERATION_CONTRACT, supported_sources, validate_attribution
+from app.models.retrieval import (
+    EvidenceConflict, QueryType, RetrievalDiagnostics, RetrievalPlan, SourceCitation,
+)
+from app.services.retrieval import (
+    build_retrieval_plan, group_evidences, normalize_candidates, select_context,
+)
 from app.ingestion.ingest_service import IngestionService
 from app.services.llm_provider import (
     BaseLLMProvider,
-    LLMEmptyResponseError,
     LLMProviderError,
-    LLMServerUnavailableError,
-    LLMTimeoutError,
     get_llm_provider,
 )
 
@@ -39,35 +44,10 @@ Sua missão é responder às dúvidas dos colaboradores utilizando ESTRITAMENTE 
 DIRETRIZES DE RESPOSTA FUNDAMENTADA:
 1. Responda SOMENTE com base nas informações explicitamente afirmadas no contexto documental abaixo.
 2. Nunca invente, deduza ou use conhecimentos prévios para preencher lacunas ou especular.
-3. Se o contexto documental não contiver evidências suficientes para responder à pergunta, responda EXATAMENTE e APENAS:
-   "Não encontrei informação suficiente nos documentos consultados."
+3. Se o contexto documental não contiver evidências suficientes para responder à pergunta, retorne claims vazio conforme o contrato JSON.
 4. Ao redigir a resposta, mencione o nome do documento e a página, slide ou aba de onde extraiu o dado.
 5. CONFLITOS DE INFORMAÇÃO: Se diferentes fontes apresentarem informações divergentes ou conflitantes sobre o mesmo assunto, apresente ambas as versões de forma transparente, indicando a origem de cada uma, sem tomar partido ou escolher arbitrariamente.
 6. Seja conciso, direto, institucional, objetivo e cortês. Não exponha raciocínio interno, tags ou chain-of-thought."""
-
-
-class SourceCitation(BaseModel):
-    """Citação estruturada de uma fonte documental recuperada."""
-
-    file_name: str
-    page_number: Optional[int] = None
-    slide_number: Optional[int] = None
-    sheet_name: Optional[str] = None
-    method: str = "native"
-    confidence: Optional[float] = None
-    web_view_link: Optional[str] = None
-    similarity: float = Field(default=0.0)
-
-    @property
-    def location_label(self) -> str:
-        """Gera rótulo humanizado da localização da informação no documento."""
-        if self.page_number is not None:
-            return f"Página {self.page_number}"
-        elif self.slide_number is not None:
-            return f"Slide {self.slide_number}"
-        elif self.sheet_name is not None:
-            return f"Aba '{self.sheet_name}'"
-        return "Geral"
 
 
 class GroundedResponse(BaseModel):
@@ -81,7 +61,15 @@ class GroundedResponse(BaseModel):
     model_name: str = ""
     latency_ms: float = 0.0
     escalation_status: Optional[str] = None  # None ou 'human_review_recommended'
+    curation_item_id: Optional[str] = None
+    curation_reviewer_name: Optional[str] = None
+    curation_reviewer_sector: Optional[str] = None
     provider_used: Optional[str] = None  # 'primary', 'fallback' ou None
+    query_type: QueryType = "unknown"
+    retrieval: RetrievalDiagnostics = Field(default_factory=RetrievalDiagnostics)
+    conflicts: List[EvidenceConflict] = Field(default_factory=list)
+    consulted_sources: List[SourceCitation] = Field(default_factory=list)
+    attribution: AttributionDiagnostics = Field(default_factory=AttributionDiagnostics)
 
 
 class RagService:
@@ -96,30 +84,38 @@ class RagService:
         self.llm_provider = llm_provider or get_llm_provider()
         self.settings = get_settings()
 
-    def _build_prompt_context(self, chunks: List[Dict[str, Any]], max_chunk_chars: int = 2500) -> str:
-        """Monta o bloco textual de contexto com identificação de fontes e metadados."""
-        context_parts: List[str] = []
-        for idx, chunk in enumerate(chunks, start=1):
-            fname = chunk.get("file_name", "Documento")
-            page = chunk.get("page_number")
-            slide = chunk.get("slide_number")
-            sheet = chunk.get("sheet_name")
-            loc = (
-                f"Página {page}"
-                if page
-                else (f"Slide {slide}" if slide else (f"Aba '{sheet}'" if sheet else "N/A"))
-            )
-            text_content = chunk.get("content", "").strip()
-            if len(text_content) > max_chunk_chars:
-                text_content = text_content[:max_chunk_chars].rstrip() + " [...]"
+    @staticmethod
+    def _curation_metadata(chunk: Dict[str, Any]) -> Dict[str, Optional[str]]:
+        """Extrai o contrato de curadoria gravado no conteúdo do chunk."""
+        text = str(chunk.get("content") or "")
+        if chunk.get("method") != "curation" and "[CONTEÚDO CURADO - BASE DE CONHECIMENTO DEPGI/EMSERH]" not in text:
+            return {}
+        def value(label: str) -> Optional[str]:
+            match = re.search(rf"^{re.escape(label)}:\s*(.+)$", text, re.MULTILINE | re.IGNORECASE)
+            return match.group(1).strip() if match else None
+        audit = re.search(r"^Curador/Revisor:\s*(.+)$", text, re.MULTILINE | re.IGNORECASE)
+        audit_text = audit.group(1) if audit else ""
+        name = re.search(r"(?:^|\|)\s*Nome=([^|]+)", audit_text, re.IGNORECASE)
+        sector = re.search(r"(?:^|\|)\s*Setor=([^|]+)", audit_text, re.IGNORECASE)
+        origin = value("Origem") or ""
+        item_match = re.search(r"Item:\s*([^|]+)", origin)
+        return {
+            "curation_item_id": item_match.group(1).strip() if item_match else None,
+            "curation_reviewer_name": name.group(1).strip() if name else None,
+            "curation_reviewer_sector": sector.group(1).strip() if sector else None,
+            "curation_question": value("Dúvida do Colaborador"),
+        }
 
-            context_parts.append(
-                f"--- FONTE [{idx}] ---\n"
-                f"Documento: {fname} | Localização: {loc}\n"
-                f"Trecho:\n{text_content}\n"
-            )
-
-        return "\n".join(context_parts)
+    @staticmethod
+    def _curated_matches_query(query: str, metadata: Dict[str, Optional[str]]) -> bool:
+        """Evita que uma resposta curada de outra pergunta apareça como fonte."""
+        source_question = metadata.get("curation_question") or ""
+        if not source_question:
+            return False
+        stopwords = {"a", "o", "as", "os", "de", "da", "do", "das", "dos", "e", "em", "qual", "que", "é", "ser", "para"}
+        q_tokens = {t for t in re.findall(r"[\wÀ-ÿ]+", query.lower()) if t not in stopwords and len(t) > 2}
+        s_tokens = {t for t in re.findall(r"[\wÀ-ÿ]+", source_question.lower()) if t not in stopwords and len(t) > 2}
+        return bool(q_tokens & s_tokens)
 
     def _get_model_name(self) -> str:
         last_model = getattr(self.llm_provider, "last_model_name", None)
@@ -141,6 +137,7 @@ class RagService:
         query: str,
         top_k: Optional[int] = None,
         threshold: Optional[float] = None,
+        retrieval_plan: Optional[RetrievalPlan] = None,
     ) -> GroundedResponse:
         """Executa o pipeline RAG completo e devolve resposta fundamentada com auditoria."""
         clean_query = query.strip() if query else ""
@@ -162,13 +159,15 @@ class RagService:
 
         start_time = time.perf_counter()
         k = top_k or self.settings.LLM_TOP_K
+        plan = retrieval_plan or build_retrieval_plan(clean_query, k, top_k)
+        diagnostics = RetrievalDiagnostics()
         sim_threshold = threshold if threshold is not None else self.settings.LLM_SIMILARITY_THRESHOLD
 
         # 1. Recuperação Semântica via RPC no Supabase (com prefixo query: no E5)
         try:
             chunks = await self.ingestion_service.search_similar_chunks(
                 query=clean_query,
-                match_count=k,
+                match_count=plan.candidate_limit,
                 match_threshold=sim_threshold,
             )
         except Exception as exc:
@@ -179,54 +178,62 @@ class RagService:
                 model_name=self._get_model_name(),
                 latency_ms=round(latency, 2),
                 escalation_status="human_review_recommended",
+                query_type=plan.query_type,
+                retrieval=diagnostics,
             )
 
-        # 2. Se nenhum chunk atingiu o limiar de relevância, retorna sem chamar o LLM
-        if not chunks:
+        # Limite defensivo mesmo para adaptadores que retornem mais que o solicitado.
+        chunks = chunks[:plan.candidate_limit]
+        diagnostics.candidates_found = len(chunks)
+        # Respostas curadas só participam quando a pergunta coincide com a dúvida curada.
+        filtered_chunks: List[Dict[str, Any]] = []
+        for chunk in chunks:
+            metadata = self._curation_metadata(chunk)
+            if metadata and not self._curated_matches_query(clean_query, metadata):
+                continue
+            if metadata:
+                chunk = {**chunk, "_curation_metadata": metadata}
+            filtered_chunks.append(chunk)
+        normalized = normalize_candidates(filtered_chunks)
+        groups, conflicts = group_evidences(normalized)
+        diagnostics.normalized_evidences = len(normalized)
+        diagnostics.evidence_groups = len(groups)
+        diagnostics.omitted_as_duplicate = len(normalized) - len(groups)
+        selected, context_str = select_context(groups, conflicts, plan, diagnostics)
+
+        # Sem evidência utilizável, não chama o LLM nem inventa contexto.
+        if not selected:
             latency = (time.perf_counter() - start_time) * 1000
             return GroundedResponse(
-                answer=UNANSWERED_STANDARD_MESSAGE,
+                answer=("As fontes recuperadas apresentam possíveis divergências. "
+                        "Não foi possível incluir todas as variantes para fundamentar uma resposta."
+                        if conflicts else UNANSWERED_STANDARD_MESSAGE),
                 sources=[],
-                grounding_status="unanswered",
+                grounding_status="conflicted" if conflicts else "unanswered",
                 similarity_scores=[],
                 retrieval_count=0,
                 model_name=self._get_model_name(),
                 latency_ms=round(latency, 2),
                 escalation_status="human_review_recommended",
                 provider_used=None,
+                query_type=plan.query_type,
+                retrieval=diagnostics,
+                conflicts=conflicts,
             )
 
-        # 3. Deduplicação e montagem das citações de fontes
-        seen_contents = set()
-        unique_chunks: List[Dict[str, Any]] = []
-        citations: List[SourceCitation] = []
-        similarity_scores: List[float] = []
-
-        for c in chunks:
-            c_text = c.get("content", "").strip()
-            if c_text in seen_contents:
-                continue
-            seen_contents.add(c_text)
-            unique_chunks.append(c)
-
-            sim = float(c.get("similarity", 0.0))
-            similarity_scores.append(round(sim, 4))
-            citations.append(
-                SourceCitation(
-                    file_name=c.get("file_name", "Documento"),
-                    page_number=c.get("page_number"),
-                    slide_number=c.get("slide_number"),
-                    sheet_name=c.get("sheet_name"),
-                    method=c.get("method", "native"),
-                    confidence=c.get("confidence"),
-                    web_view_link=c.get("web_view_link"),
-                    similarity=round(sim, 4),
-                )
-            )
+        consulted_sources = [e.citation() for e in selected]
 
         # 4. Construção do contexto e envio ao LLM
-        context_str = self._build_prompt_context(unique_chunks)
+        instructions = ""
+        if plan.query_type in {"inventory", "summary", "comparison"}:
+            instructions = ("A recuperação é limitada: descreva apenas as evidências presentes, "
+                            "sem afirmar que a lista ou cobertura é completa.\n")
+        if conflicts:
+            instructions += ("Foram detectadas possíveis divergências entre evidências recuperadas. "
+                             "Apresente as variantes presentes com suas fontes; não escolha uma versão "
+                             "como definitiva. Não conclua sobre variantes ausentes do contexto.\n")
         user_content = (
+            f"{instructions}"
             f"CONTEXTO DOCUMENTAL RECUPERADO:\n"
             f"{context_str}\n\n"
             f"PERGUNTA DO COLABORADOR:\n"
@@ -235,45 +242,71 @@ class RagService:
         )
 
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": SYSTEM_PROMPT + GENERATION_CONTRACT},
             {"role": "user", "content": user_content},
         ]
 
         # 5. Geração da resposta pelo LLM Local
         try:
-            generated_answer = await self.llm_provider.generate(messages)
+            draft = await self.llm_provider.generate(messages, max_tokens=1200)
+            attribution = await validate_attribution(draft, clean_query, selected, self.llm_provider)
+            citations = supported_sources(attribution, selected)
+            # Uma resposta não pode escolher silenciosamente só uma variante conflitante.
+            supported_ids = {source.evidence_id for source in citations}
+            conflict_keys = {conflict.entity_key for conflict in conflicts}
+            required_ids = {e.evidence_id for e in selected if e.entity_key in conflict_keys}
+            if attribution.status == "verified" and not required_ids <= supported_ids:
+                attribution.status = "rejected"
+                attribution.reason = "incomplete_conflict_coverage"
+                attribution.claims = []
+                citations = []
+            verified = attribution.status == "verified"
+            generated_answer = ("\n\n".join(claim.text for claim in attribution.claims)
+                                if verified else UNANSWERED_STANDARD_MESSAGE)
+            reported_conflict = verified and any(word in generated_answer.lower()
+                                                 for word in ("conflito", "divergência", "fontes apresentam"))
+            if conflicts or reported_conflict:
+                status = "conflicted"
+                generated_answer = "As fontes recuperadas apresentam possíveis divergências.\n\n" + generated_answer
+            else:
+                status = "answered" if verified else "unanswered"
+            escalation = None if verified else "human_review_recommended"
             latency = (time.perf_counter() - start_time) * 1000
 
-            # 6. Avaliação do Grounding Status
-            status = "answered"
-            escalation = None
-            lower_ans = generated_answer.lower()
-            if UNANSWERED_STANDARD_MESSAGE.lower() in lower_ans or "não encontrei informação suficiente" in lower_ans:
-                status = "unanswered"
-                escalation = "human_review_recommended"
-            elif "conflito" in lower_ans or "divergência" in lower_ans or "fontes apresentam" in lower_ans:
-                status = "conflicted"
-
+            curated = next((source for source in citations if source.is_curated), None)
             return GroundedResponse(
                 answer=generated_answer,
                 sources=citations,
+                consulted_sources=consulted_sources,
+                attribution=attribution,
                 grounding_status=status,
-                similarity_scores=similarity_scores,
-                retrieval_count=len(unique_chunks),
+                similarity_scores=[round(source.similarity, 4) for source in citations],
+                retrieval_count=len(selected),
+                query_type=plan.query_type,
+                retrieval=diagnostics,
+                conflicts=conflicts,
                 model_name=self._get_model_name(),
                 latency_ms=round(latency, 2),
                 escalation_status=escalation,
+                curation_item_id=curated.curation_item_id if curated else None,
+                curation_reviewer_name=curated.curation_reviewer_name if curated else None,
+                curation_reviewer_sector=curated.curation_reviewer_sector if curated else None,
                 provider_used=self._get_provider_used(),
             )
 
-        except (LLMServerUnavailableError, LLMTimeoutError, LLMEmptyResponseError) as err:
+        except LLMProviderError:
             latency = (time.perf_counter() - start_time) * 1000
             return GroundedResponse(
-                answer=f"Serviço de geração temporariamente indisponível: {str(err)}",
-                sources=citations,
+                answer="Serviço de geração ou validação temporariamente indisponível.",
+                sources=[],
+                consulted_sources=consulted_sources,
+                attribution=AttributionDiagnostics(status="rejected", reason="provider_unavailable"),
                 grounding_status="processing_error",
-                similarity_scores=similarity_scores,
-                retrieval_count=len(unique_chunks),
+                similarity_scores=[],
+                retrieval_count=len(selected),
+                query_type=plan.query_type,
+                retrieval=diagnostics,
+                conflicts=conflicts,
                 model_name=self._get_model_name(),
                 latency_ms=round(latency, 2),
                 escalation_status="human_review_recommended",

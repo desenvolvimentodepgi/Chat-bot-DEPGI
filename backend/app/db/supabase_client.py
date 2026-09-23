@@ -9,6 +9,11 @@ from app.core.config import get_settings
 class SupabaseClient:
     """Cliente HTTP desacoplado para operações diretas com o Supabase."""
 
+    url: str = ""
+    anon_key: str = ""
+    service_key: str = ""
+    is_configured: bool = False
+
     def __init__(
         self,
         url: Optional[str] = None,

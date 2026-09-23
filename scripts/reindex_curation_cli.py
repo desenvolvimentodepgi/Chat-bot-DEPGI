@@ -44,6 +44,7 @@ def print_report(result: dict, elapsed: float) -> None:
     dry_run = result.get("dry_run", True)
     total_found = result.get("total_found", 0)
     indexed_count = result.get("indexed_count", 0)
+    candidate_count = indexed_count if dry_run else 0
     skipped_count = result.get("skipped_count", 0)
     error_count = result.get("error_count", 0)
     model = result.get("embedding_model", "intfloat/multilingual-e5-small")
@@ -65,7 +66,7 @@ def print_report(result: dict, elapsed: float) -> None:
     print("\nRELATÓRIO CONSOLIDADO:")
     print(f"  - Modo Operacional:         {'DRY-RUN (Simulação)' if dry_run else 'EXECUÇÃO EFETIVA'}")
     print(f"  - Total de Itens Avaliados: {total_found}")
-    print(f"  - Total Indexado:           {indexed_count}")
+    print(f"  - Candidatos à Indexação:    {candidate_count}" if dry_run else f"  - Total Indexado:           {indexed_count}")
     print(f"  - Total Ignorado (Idempot): {skipped_count}")
     print(f"  - Total com Erro:           {error_count}")
     print(f"  - Provedor de Embeddings:   {model} (dimensão: {dim})")

@@ -165,7 +165,7 @@ export const CurationScreen: React.FC = () => {
   // 5. Ação: Publicar Item no Acervo (Requer resposta validada preenchida)
   const handlePublish = async () => {
     if (!selectedItem || !token) return;
-    if (selectedItem.status === 'published') return;
+    const isAlreadyPublished = selectedItem.status === 'published';
 
     if (!selectedItem.validated_answer && !validatedAnswerText.trim()) {
       setErrorMsg('Para publicar, é obrigatório preencher a Resposta Validada.');
@@ -176,7 +176,7 @@ export const CurationScreen: React.FC = () => {
     setErrorMsg(null);
     try {
       // Se a resposta em tela foi editada mas não salva, atualiza antes
-      if (validatedAnswerText.trim() !== (selectedItem.validated_answer || '')) {
+      if (!isAlreadyPublished && validatedAnswerText.trim() !== (selectedItem.validated_answer || '')) {
         await api.editCurationAnswer(selectedItem.id, validatedAnswerText.trim(), token, reviewerNotesText.trim());
       }
 
@@ -187,7 +187,9 @@ export const CurationScreen: React.FC = () => {
 
       const published = await api.publishCuration(selectedItem.id, token);
       setSelectedItem(published);
-      setSuccessToast('Item homologado e publicado com sucesso no acervo documental!');
+      setSuccessToast(isAlreadyPublished
+        ? 'Resposta publicada e sincronizada com o acervo de busca.'
+        : 'Item homologado e publicado com sucesso no acervo documental!');
       setTimeout(() => setSuccessToast(null), 5000);
       loadCurationItems();
     } catch (err: any) {
@@ -529,10 +531,19 @@ export const CurationScreen: React.FC = () => {
               >
                 <Info size={16} color="var(--emserh-blue-1)" />
                 <span>
-                  Este registro foi homologado e publicado. Em observância às diretrizes de governança e imutabilidade
-                  institucional, nenhuma alteração adicional pode ser efetuada pela interface. A reindexação no banco vetorial é
-                  orquestrada via CLI administrativa.
+                  Este registro foi homologado e sua resposta é imutável. Você pode sincronizar novamente a resposta validada
+                  com o acervo de busca sem alterar o registro de curadoria.
                 </span>
+                <button
+                  type="button"
+                  className="btn-ds btn-ds-secondary"
+                  onClick={handlePublish}
+                  disabled={actionLoading}
+                  data-testid="resync-published-item-btn"
+                >
+                  <UploadCloud size={16} />
+                  <span>{actionLoading ? 'Sincronizando…' : 'Sincronizar acervo de busca'}</span>
+                </button>
               </div>
             )}
           </div>

@@ -15,6 +15,10 @@ from app.models.schemas import UserProfile
 def mock_supabase_for_tests():
     """Garante que a suíte de testes unitários execute isolada de rede externa, gerando UUIDs dinâmicos."""
     mock_client = AsyncMock(spec=SupabaseClient)
+    mock_client.url = "https://mock.supabase.co"
+    mock_client.anon_key = "mock-anon-key"
+    mock_client.service_key = "mock-service-key"
+    mock_client.is_configured = True
 
     async def mock_sign_up(email, password, metadata):
         return {

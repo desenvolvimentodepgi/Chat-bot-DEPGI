@@ -70,6 +70,29 @@ def test_deterministic_content_assembly():
     assert lines[4] == "Motivo do Escalonamento: user_reported_incorrect"
 
 
+def test_complete_curation_contract_is_preserved_in_chunk():
+    content = build_canonical_chunk_content(
+        curation_id="item-contrato-01",
+        user_question="Como solicitar férias?",
+        validated_answer="A solicitação deve ser registrada no sistema corporativo.",
+        content_hash="hash-contrato",
+        metadata={"reviewer_name": "Maria Silva", "reviewer_department": "DEPGI"},
+        reviewer_id="reviewer-123",
+        reviewer_notes="Validado contra a norma vigente.",
+        reviewed_at="2026-09-22T12:00:00Z",
+        retrieved_sources=[
+            {"file_name": "Norma de Férias.pdf", "page_number": 4},
+            {"file_name": "Manual RH.docx", "section": "Férias"},
+        ],
+    )
+
+    assert "Curador/Revisor: ID=reviewer-123 | Nome=Maria Silva | Setor=DEPGI | Revisado em=2026-09-22T12:00:00Z" in content
+    assert "Notas da Revisão: Validado contra a norma vigente." in content
+    assert "Fontes Originais:" in content
+    assert "- Norma de Férias.pdf (página=4)" in content
+    assert "- Manual RH.docx" in content
+
+
 def test_content_hash_calculation():
     """Valida o cálculo do hash SHA-256 e sua idempotência ante espaços e caracteres especiais."""
     q = " Qual é a política de diárias?  "
@@ -242,7 +265,8 @@ async def test_idempotency_detects_already_indexed_chunk(mock_supabase):
             "id": "chunk-uuid-001",
             "chunk_index": 0,
             "content": f"[CONTEÚDO CURADO - BASE DE CONHECIMENTO DEPGI/EMSERH]\n{existing_signature}\nDúvida: ...",
-        }
+            "method": "curation",
+        },
     ]
 
     async def mock_get(url, headers=None):
@@ -341,7 +365,7 @@ async def test_reindexing_persists_chunk_with_exact_schema_and_model(mock_supaba
 
         assert posted_data["document_id"] == "container-doc-uuid-999"
         assert posted_data["chunk_index"] == 0
-        assert posted_data["method"] == "native"
+        assert posted_data["method"] == "curation"
         assert posted_data["confidence"] == 1.0
         assert len(posted_data["embedding"]) == 384
         assert posted_data["embedding_model"] == "intfloat/multilingual-e5-small"

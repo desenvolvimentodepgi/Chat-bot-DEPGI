@@ -1,5 +1,8 @@
 """Endpoints de interação de chat com o assistente RAG institucional da EMSERH."""
 
+import asyncio
+import logging
+import os
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -14,6 +17,11 @@ from app.models.schemas import (
 )
 from app.services.curation_service import CurationService
 from app.services.rag_service import RagService
+
+logger = logging.getLogger(__name__)
+
+# Timeout externo configurável para execução completa da resposta RAG (padrão: 50.0s)
+DEFAULT_CHAT_QUERY_TIMEOUT = float(os.getenv("CHAT_QUERY_TIMEOUT_SECONDS", "50.0"))
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -38,7 +46,22 @@ async def query_assistant(
     Se a resposta for não fundamentada (unanswered, erro, escalada), cria automaticamente
     um registro de pendência na esteira de curadoria.
     """
-    rag_resp = await rag_service.answer_query(query=body.query)
+    timeout_sec = float(os.getenv("CHAT_QUERY_TIMEOUT_SECONDS", str(DEFAULT_CHAT_QUERY_TIMEOUT)))
+
+    try:
+        rag_resp = await asyncio.wait_for(
+            rag_service.answer_query(query=body.query),
+            timeout=timeout_sec,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Timeout externo de %ss excedido na rota /api/v1/chat/query.",
+            timeout_sec,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Tempo limite de processamento da consulta excedido. O serviço demorou mais que o esperado para responder.",
+        )
 
     # Avaliação e auto-curadoria
     curation_item = await curation_service.create_pending_from_rag(
@@ -46,6 +69,11 @@ async def query_assistant(
         rag_response=rag_resp,
         session_id=body.session_id,
         user_id=current_user.id,
+    )
+    created_curation_id = (
+        curation_item.get("id")
+        if isinstance(curation_item, dict)
+        else (curation_item if isinstance(curation_item, str) else None)
     )
 
     sources_data = []
@@ -67,7 +95,14 @@ async def query_assistant(
         model_name=rag_resp.model_name,
         latency_ms=rag_resp.latency_ms,
         escalation_status=rag_resp.escalation_status,
-        curation_item_id=curation_item.get("id") if curation_item else None,
+        curation_item_id=created_curation_id or rag_resp.curation_item_id,
+        curation_reviewer_name=rag_resp.curation_reviewer_name,
+        curation_reviewer_sector=rag_resp.curation_reviewer_sector,
+        query_type=rag_resp.query_type,
+        retrieval=rag_resp.retrieval,
+        conflicts=rag_resp.conflicts,
+        consulted_sources=[source.model_dump() for source in rag_resp.consulted_sources],
+        attribution=rag_resp.attribution,
     )
 
 
