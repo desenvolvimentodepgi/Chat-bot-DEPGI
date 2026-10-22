@@ -248,7 +248,7 @@ class RagService:
 
         # 5. Geração da resposta pelo LLM Local
         try:
-            draft = await self.llm_provider.generate(messages, max_tokens=1200)
+            draft = await self.llm_provider.generate(messages, max_tokens=600)
             attribution = await validate_attribution(draft, clean_query, selected, self.llm_provider)
             citations = supported_sources(attribution, selected)
             # Uma resposta não pode escolher silenciosamente só uma variante conflitante.

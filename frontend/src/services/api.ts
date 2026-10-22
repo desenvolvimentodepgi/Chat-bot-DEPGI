@@ -148,7 +148,7 @@ export const api = {
     query: string,
     token: string,
     sessionId?: string,
-    timeoutMs: number = 60000
+    timeoutMs: number = 120000
   ): Promise<ChatQueryResponse> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -164,7 +164,7 @@ export const api = {
     } catch (err: any) {
       if (err.name === 'AbortError') {
         throw new ApiError(
-          'Tempo limite de resposta excedido (60s). O serviço demorou muito para responder.',
+          'Tempo limite de resposta excedido (120s). O serviço demorou muito para responder.',
           408
         );
       }

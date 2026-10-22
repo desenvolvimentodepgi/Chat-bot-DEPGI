@@ -182,6 +182,7 @@ def test_admin_curation_lifecycle_success(client, test_admin_profile, mock_supab
             "Onde encontro o formulário de diárias?",
             {"grounding_status": "unanswered", "answer": "Sem evidência"},
         )
+        assert created is not None
         item_id = created["id"]
 
         # 1. Listagem
@@ -243,6 +244,7 @@ def test_publish_blocked_if_status_is_pending(client, test_admin_profile, mock_s
             "Dúvida pendente teste",
             {"grounding_status": "unanswered"},
         )
+        assert created is not None
         item_id = created["id"]
 
         # Tenta publicar diretamente sem aprovar
@@ -266,6 +268,7 @@ def test_publish_blocked_if_validated_answer_is_empty(client, test_admin_profile
             "Outra dúvida sem resposta validada",
             {"grounding_status": "unanswered"},
         )
+        assert created is not None
         item_id = created["id"]
 
         # Aprova sem fornecer resposta validada
@@ -293,6 +296,7 @@ def test_rejection_lifecycle(client, test_admin_profile, mock_supabase_for_tests
             "Pergunta inadequada fora de escopo institucional",
             {"grounding_status": "unanswered"},
         )
+        assert created is not None
         item_id = created["id"]
 
         # Rejeição

@@ -14,7 +14,7 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 import httpx
 import openai
@@ -84,10 +84,19 @@ def clean_llm_output(text: str) -> str:
 class BaseLLMProvider(ABC):
     """Interface abstrata para provedores de LLM."""
 
-    model_name: str
+    _model_name: str = ""
     provider_type: str = "base"
     last_provider_used: Optional[str] = None
     last_model_name: Optional[str] = None
+
+    @property
+    def model_name(self) -> str:
+        """Nome do modelo do provedor."""
+        return self._model_name
+
+    @model_name.setter
+    def model_name(self, value: str) -> None:
+        self._model_name = value
 
     @abstractmethod
     async def generate(
@@ -220,10 +229,10 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     ) -> None:
         settings = get_settings()
         key = api_key or settings.effective_llm_api_key
-        if not key or not str(key).strip():
+        if not key or not key.strip():
             raise ValueError("LLM_API_KEY é obrigatória para o provedor OpenAICompatibleProvider.")
 
-        self.api_key = str(key).strip()
+        self.api_key = key.strip()
         self.base_url = (base_url or settings.effective_llm_base_url or "https://api.groq.com/openai/v1").rstrip("/")
         self.model_name = model_name or settings.effective_llm_model or "openai/gpt-oss-120b"
         self.timeout_seconds = (
@@ -239,7 +248,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.last_provider_used = "primary"
         self.last_model_name = self.model_name
 
-        self.http_timeout = httpx.Timeout(
+        self.http_timeout = openai.Timeout(
             timeout=self.timeout_seconds,
             connect=self.connect_timeout_seconds,
             read=self.timeout_seconds,
@@ -272,7 +281,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         try:
             completion = await self.client.chat.completions.create(
                 model=self.model_name,
-                messages=messages,  # type: ignore
+                messages=cast(Any, messages),
                 temperature=temp,
                 max_tokens=tokens,
                 timeout=self.http_timeout,
@@ -379,10 +388,10 @@ class GeminiLLMProvider(BaseLLMProvider):
     ) -> None:
         settings = get_settings()
         key = api_key or settings.GEMINI_API_KEY
-        if not key or not str(key).strip():
+        if not key or not key.strip():
             raise ValueError("GEMINI_API_KEY é obrigatória para o provedor GeminiLLMProvider.")
 
-        self.api_key = str(key).strip()
+        self.api_key = key.strip()
         self.model_name = model_name or settings.GEMINI_MODEL or "gemini-flash-latest"
         self.timeout_seconds = (
             timeout_seconds if timeout_seconds is not None else settings.GEMINI_TIMEOUT_SECONDS
@@ -497,6 +506,10 @@ class FailoverLLMProvider(BaseLLMProvider):
     @property
     def model_name(self) -> str:
         return self.primary_provider.model_name
+
+    @model_name.setter
+    def model_name(self, value: str) -> None:
+        self.primary_provider.model_name = value
 
     def __repr__(self) -> str:
         return (

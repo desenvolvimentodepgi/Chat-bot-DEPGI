@@ -105,7 +105,7 @@ def mask_id(identifier: Optional[str]) -> str:
     """Aplica máscara segura em identificadores UUID preservando rastreabilidade auditável."""
     if not identifier:
         return "[NULO]"
-    s = str(identifier).strip()
+    s = identifier.strip()
     if len(s) < 12:
         return f"{s[:3]}...{s[-3:]}" if len(s) > 6 else "[ID_CURTO]"
     return f"{s[:8]}...-...{s[-4:]}"
@@ -268,7 +268,7 @@ class CurationReindexerService:
 
     async def _get_reviewer_profiles(self, reviewer_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         """Resolve nome e setor dos revisores pela tabela institucional public.profiles."""
-        ids = sorted({str(value).strip() for value in reviewer_ids if value and str(value).strip()})
+        ids = sorted({value.strip() for value in reviewer_ids if value and value.strip()})
         if not ids:
             return {}
 

@@ -2,6 +2,7 @@
 
 import json
 import re
+from typing import Optional
 
 from pydantic import ValidationError
 
@@ -39,7 +40,9 @@ EXATAMENTE uma decisão booleana para cada citation_id recebido, sem texto extra
 '''
 
 
-def _json_payload(raw: str) -> str:
+def _json_payload(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
     value = raw.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", value)
     return fenced[1] if fenced else value
@@ -89,10 +92,22 @@ async def validate_attribution(raw: str, query: str, evidences: list[NormalizedE
     if len(pairs) > 32 or len(payload) > 20000:
         diagnostic.reason = "verification_budget_exceeded"
         return diagnostic
-    verification = await provider.generate([
-        {"role": "system", "content": VERIFICATION_PROMPT},
-        {"role": "user", "content": payload},
-    ], temperature=0.0, max_tokens=1024)
+    # A verificação gera apenas um JSON curto {"checks":[{"citation_id":"C1","supported":true}]} (<= 60 tokens).
+    # Usar max_tokens=256 evita que o provedor reserve cota excessiva de TPM que causava HTTP 429.
+    verification = ""
+    for attempt in range(2):
+        try:
+            verification = await provider.generate([
+                {"role": "system", "content": VERIFICATION_PROMPT},
+                {"role": "user", "content": payload},
+            ], temperature=0.0, max_tokens=256)
+            break
+        except Exception as exc:
+            if attempt == 0 and ("429" in str(exc) or "quota" in str(exc).lower()):
+                import asyncio
+                await asyncio.sleep(1.5)
+                continue
+            raise
     try:
         verdict = SupportVerdict.model_validate_json(_json_payload(verification))
     except (ValidationError, ValueError):

@@ -575,6 +575,7 @@ body.dark-mode .ds-chip-sparkle {
 .highlighted-text {
   background: linear-gradient(135deg, var(--emserh-blue-1) 0%, var(--emserh-blue-2) 60%, var(--emserh-green) 100%);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
   display: inline-block;
 }
@@ -582,6 +583,7 @@ body.dark-mode .ds-chip-sparkle {
 body.dark-mode .highlighted-text {
   background: linear-gradient(135deg, #74c0fc 0%, #38d9a9 70%, #a3cf65 100%);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 

@@ -8,8 +8,12 @@ Centraliza regras do modelo intfloat/multilingual-e5-small:
 """
 
 from abc import ABC, abstractmethod
+from functools import lru_cache
 import math
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
+
+# Cache global de modelos carregados em memória para evitar recargas repetidas a cada requisição
+_MODEL_CACHE: Dict[str, Any] = {}
 
 
 class EmbeddingValidationError(ValueError):
@@ -99,6 +103,11 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
 
     def _get_model(self) -> Any:
         """Carrega o modelo de forma preguiçosa (lazy loading) e valida sua dimensão."""
+        cache_key = f"{self.model_name}:{self.device}"
+        if cache_key in _MODEL_CACHE:
+            self._model = _MODEL_CACHE[cache_key]
+            return self._model
+
         if self._model is None:
             try:
                 from sentence_transformers import SentenceTransformer
@@ -108,7 +117,12 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
                     "Execute 'pip install sentence-transformers'."
                 ) from exc
 
-            self._model = SentenceTransformer(self.model_name, device=self.device)
+            # Tenta carregar localmente primeiro para evitar chamadas de rede lentas ao HuggingFace Hub
+            try:
+                self._model = SentenceTransformer(self.model_name, device=self.device, local_files_only=True)
+            except Exception:
+                self._model = SentenceTransformer(self.model_name, device=self.device)
+
             # Valida dimensão intrínseca do modelo carregado
             get_dim_func = getattr(
                 self._model,
@@ -122,6 +136,7 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
                         f"Modelo '{self.model_name}' possui dimensão {actual_dim}, "
                         f"mas o provedor espera {self.dimension}."
                     )
+            _MODEL_CACHE[cache_key] = self._model
         return self._model
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
@@ -176,12 +191,13 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
         return vec_list
 
 
+@lru_cache
 def get_embedding_provider(
     provider_type: str = "sentence_transformers",
     model_name: str = SentenceTransformerEmbeddingProvider.DEFAULT_MODEL,
     dimension: int = 384,
 ) -> BaseEmbeddingProvider:
-    """Fábrica de provedores de embeddings para permitir fácil substituição."""
+    """Fábrica singleton de provedores de embeddings com cache."""
     if provider_type == "sentence_transformers":
         return SentenceTransformerEmbeddingProvider(model_name=model_name, dimension=dimension)
     raise ValueError(f"Provedor de embedding '{provider_type}' não suportado.")

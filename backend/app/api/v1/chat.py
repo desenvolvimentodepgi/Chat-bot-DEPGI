@@ -30,8 +30,14 @@ def get_curation_service(supabase: SupabaseClient = Depends(get_supabase_client)
     return CurationService(supabase)
 
 
+_rag_service_instance: Optional[RagService] = None
+
+
 def get_rag_service() -> RagService:
-    return RagService()
+    global _rag_service_instance
+    if _rag_service_instance is None:
+        _rag_service_instance = RagService()
+    return _rag_service_instance
 
 
 @router.post("/query", response_model=ChatQueryResponse)
@@ -81,10 +87,10 @@ async def query_assistant(
         for s in rag_resp.sources:
             if hasattr(s, "model_dump"):
                 sources_data.append(s.model_dump())
-            elif hasattr(s, "dict"):
-                sources_data.append(s.dict())
             elif isinstance(s, dict):
                 sources_data.append(s)
+            elif hasattr(s, "dict"):
+                sources_data.append(getattr(s, "dict")())
 
     return ChatQueryResponse(
         query=body.query,
