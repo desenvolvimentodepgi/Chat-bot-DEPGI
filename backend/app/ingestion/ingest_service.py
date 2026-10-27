@@ -212,3 +212,38 @@ class IngestionService:
                 )
             results = resp.json()
             return results if isinstance(results, list) else []
+
+    async def list_active_sheet_chunks(self, document_name: str, sheet_name: str) -> List[Dict[str, Any]]:
+        """Lê todos os chunks de uma aba vigente, sem filtro por similaridade.
+
+        O limite é defensivo: se a aba ultrapassar uma página, falha em vez de
+        apresentar silenciosamente um inventário parcial.
+        """
+        url = self.supabase.url.rstrip("/")
+        headers = self._get_headers()
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            documents_resp = await client.get(
+                f"{url}/rest/v1/documents",
+                headers=headers,
+                params={"select": "id,name,web_view_link", "name": f"eq.{document_name}",
+                        "status": "eq.active", "limit": 2},
+            )
+            documents_resp.raise_for_status()
+            documents = documents_resp.json()
+            if not isinstance(documents, list) or len(documents) != 1:
+                raise ValueError("Documento ativo do painel ausente ou ambíguo")
+            document = documents[0]
+            chunks_resp = await client.get(
+                f"{url}/rest/v1/document_chunks",
+                headers=headers,
+                params={"select": "id,document_id,chunk_index,content,sheet_name,method,confidence",
+                        "document_id": f"eq.{document['id']}", "sheet_name": f"eq.{sheet_name}",
+                        "order": "chunk_index.asc", "limit": 1000},
+            )
+            chunks_resp.raise_for_status()
+            chunks = chunks_resp.json()
+            if not isinstance(chunks, list) or len(chunks) >= 1000:
+                raise ValueError("Consulta da aba excedeu o limite seguro de chunks")
+            return [{**chunk, "file_name": document["name"],
+                     "web_view_link": document.get("web_view_link")}
+                    for chunk in chunks]

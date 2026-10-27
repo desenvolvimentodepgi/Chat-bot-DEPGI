@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     LLM_TOP_K: int = 3
     LLM_SIMILARITY_THRESHOLD: float = 0.4
 
+    # Inventário completo do painel vigente no piloto. A revisão é uma decisão
+    # editorial explícita; não deve ser inferida do ranking vetorial.
+    INDICATOR_PANEL_FILE_NAME: str = "Anexo II – Painel de Indicadores da Diretoria.xlsx"
+    INDICATOR_PANEL_ACTIVE_SHEET: str = "INDICADORES - 2026_rev02"
+    INDICATOR_PANEL_EXPECTED_COUNT: int = 28
+
     # LLM Fallback Local (Qwen3 1.7B via llama-server)
     LLM_FALLBACK_API_BASE_URL: str = "http://localhost:8081/v1"
     LLM_FALLBACK_MODEL_NAME: str = "Qwen3-1.7B-Q4_K_M.gguf"

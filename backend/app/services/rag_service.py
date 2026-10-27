@@ -8,28 +8,34 @@ Fluxo:
 5. Devolução de resposta estruturada com citações auditáveis
 """
 
+import inspect
+import logging
 import re
 import time
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
-from app.models.attribution import AttributionDiagnostics
+from app.models.attribution import AnswerDraft, AttributionDiagnostics
 from app.services.attribution import GENERATION_CONTRACT, supported_sources, validate_attribution
 from app.models.retrieval import (
     EvidenceConflict, QueryType, RetrievalDiagnostics, RetrievalPlan, SourceCitation,
 )
 from app.services.retrieval import (
-    build_retrieval_plan, group_evidences, normalize_candidates, select_context,
+    build_retrieval_plan, focus_comparison_evidences, group_evidences,
+    normalize_candidates, select_context,
 )
+from app.services.indicator_inventory import build_indicator_inventory, is_indicator_inventory_query
 from app.ingestion.ingest_service import IngestionService
 from app.services.llm_provider import (
     BaseLLMProvider,
     LLMProviderError,
+    generate_structured_response,
     get_llm_provider,
 )
 
 UNANSWERED_STANDARD_MESSAGE = "Não encontrei informação suficiente nos documentos consultados."
+logger = logging.getLogger(__name__)
 GREETING_RESPONSE = "Olá! Tudo bem? Como posso ajudar com sua dúvida institucional da EMSERH?"
 
 
@@ -47,7 +53,8 @@ DIRETRIZES DE RESPOSTA FUNDAMENTADA:
 3. Se o contexto documental não contiver evidências suficientes para responder à pergunta, retorne claims vazio conforme o contrato JSON.
 4. Ao redigir a resposta, mencione o nome do documento e a página, slide ou aba de onde extraiu o dado.
 5. CONFLITOS DE INFORMAÇÃO: Se diferentes fontes apresentarem informações divergentes ou conflitantes sobre o mesmo assunto, apresente ambas as versões de forma transparente, indicando a origem de cada uma, sem tomar partido ou escolher arbitrariamente.
-6. Seja conciso, direto, institucional, objetivo e cortês. Não exponha raciocínio interno, tags ou chain-of-thought."""
+6. Seja conciso, direto, institucional, objetivo e cortês. Não exponha raciocínio interno, tags ou chain-of-thought.
+7. Quando o contexto disser expressamente que um procedimento padroniza ou rege o tratamento perguntado, inclua seu código e nome na resposta com citação."""
 
 
 class GroundedResponse(BaseModel):
@@ -158,6 +165,43 @@ class RagService:
             )
 
         start_time = time.perf_counter()
+        inventory_reader = getattr(self.ingestion_service, "list_active_sheet_chunks", None)
+        if is_indicator_inventory_query(clean_query) and inspect.iscoroutinefunction(inventory_reader):
+            try:
+                inventory_chunks = await inventory_reader(
+                    self.settings.INDICATOR_PANEL_FILE_NAME,
+                    self.settings.INDICATOR_PANEL_ACTIVE_SHEET,
+                )
+                names, sources, attribution, diagnostics = build_indicator_inventory(
+                    inventory_chunks, self.settings.INDICATOR_PANEL_EXPECTED_COUNT,
+                )
+            except ValueError as exc:
+                return GroundedResponse(
+                    answer=f"Não foi possível publicar o inventário completo: {exc}",
+                    grounding_status="processing_error", query_type="inventory",
+                    model_name="deterministic_inventory", provider_used=None,
+                    escalation_status="human_review_recommended",
+                    latency_ms=round((time.perf_counter() - start_time) * 1000, 2),
+                )
+            except Exception as exc:
+                return GroundedResponse(
+                    answer=("Não foi possível conferir o inventário completo da aba vigente "
+                            f"({type(exc).__name__})."),
+                    grounding_status="processing_error", query_type="inventory",
+                    model_name="deterministic_inventory", provider_used=None,
+                    escalation_status="human_review_recommended",
+                    latency_ms=round((time.perf_counter() - start_time) * 1000, 2),
+                )
+            answer = (f"A aba '{self.settings.INDICATOR_PANEL_ACTIVE_SHEET}' de "
+                      f"'{self.settings.INDICATOR_PANEL_FILE_NAME}' contém {len(names)} indicadores:\n\n"
+                      + "\n".join(f"{index}. {name}" for index, name in enumerate(names, 1)))
+            return GroundedResponse(
+                answer=answer, sources=sources, consulted_sources=sources,
+                attribution=attribution, grounding_status="answered",
+                retrieval_count=len(sources), query_type="inventory", retrieval=diagnostics,
+                model_name="deterministic_inventory", provider_used=None,
+                latency_ms=round((time.perf_counter() - start_time) * 1000, 2),
+            )
         k = top_k or self.settings.LLM_TOP_K
         plan = retrieval_plan or build_retrieval_plan(clean_query, k, top_k)
         diagnostics = RetrievalDiagnostics()
@@ -195,6 +239,8 @@ class RagService:
                 chunk = {**chunk, "_curation_metadata": metadata}
             filtered_chunks.append(chunk)
         normalized = normalize_candidates(filtered_chunks)
+        if plan.query_type == "comparison":
+            normalized = focus_comparison_evidences(clean_query, normalized)
         groups, conflicts = group_evidences(normalized)
         diagnostics.normalized_evidences = len(normalized)
         diagnostics.evidence_groups = len(groups)
@@ -246,9 +292,13 @@ class RagService:
             {"role": "user", "content": user_content},
         ]
 
-        # 5. Geração da resposta pelo LLM Local
+        # 5. Geração estruturada e verificação pelo provedor configurado.
+        stage = "generation"
         try:
-            draft = await self.llm_provider.generate(messages, max_tokens=600)
+            draft = await generate_structured_response(
+                self.llm_provider, messages, AnswerDraft, max_tokens=1200,
+            )
+            stage = "verification"
             attribution = await validate_attribution(draft, clean_query, selected, self.llm_provider)
             citations = supported_sources(attribution, selected)
             # Uma resposta não pode escolher silenciosamente só uma variante conflitante.
@@ -294,7 +344,8 @@ class RagService:
                 provider_used=self._get_provider_used(),
             )
 
-        except LLMProviderError:
+        except LLMProviderError as exc:
+            logger.warning("Falha RAG: etapa=%s erro=%s", stage, type(exc).__name__)
             latency = (time.perf_counter() - start_time) * 1000
             return GroundedResponse(
                 answer="Serviço de geração ou validação temporariamente indisponível.",

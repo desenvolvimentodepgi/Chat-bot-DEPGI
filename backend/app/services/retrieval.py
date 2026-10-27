@@ -6,6 +6,7 @@ para examinar divergências, nunca para descartar valores ou escolher uma revis�
 """
 
 import hashlib
+import math
 import re
 import unicodedata
 from collections import defaultdict
@@ -44,6 +45,32 @@ def build_retrieval_plan(query: str, top_k: int, context_limit: int | None = Non
                              evidence_limit=48, context_limit=context_limit or 12)
     return RetrievalPlan(query_type=intent, candidate_limit=top_k,
                          evidence_limit=top_k, context_limit=top_k)
+
+
+COMPARISON_STOP_WORDS = {
+    "a", "as", "de", "do", "da", "dos", "das", "e", "em", "entre", "o", "os",
+    "um", "uma", "qual", "quais", "que", "como", "com", "para", "por", "sobre",
+    "diferenca", "diferencas", "comparar", "compare", "comparacao", "versus",
+}
+
+
+def focus_comparison_evidences(query: str, evidences: list[NormalizedEvidence]) -> list[NormalizedEvidence]:
+    """Remove assunto incidental quando um trecho cobre quase toda a comparação.
+
+    A busca vetorial pode atribuir scores parecidos a registros que contêm apenas
+    uma sigla da pergunta. Sem uma correspondência textual forte, preservamos
+    todos os candidatos para não perder comparações entre documentos separados.
+    """
+    terms = {term for term in re.findall(r"\b\w+\b", canonical(query))
+             if (len(term) > 2 or term == "it") and term not in COMPARISON_STOP_WORDS}
+    if len(terms) < 4 or not evidences:
+        return evidences
+    coverage = [len(terms & set(re.findall(r"\b\w+\b", canonical(e.content)))) for e in evidences]
+    strongest = max(coverage)
+    if strongest < 4 or strongest < math.ceil(len(terms) * 0.7):
+        return evidences
+    minimum = max(2, math.ceil(strongest * 0.5))
+    return [e for e, score in zip(evidences, coverage) if score >= minimum]
 
 
 # Extensão por vocabulário/metadata, sem ramificações do pipeline por domínio.

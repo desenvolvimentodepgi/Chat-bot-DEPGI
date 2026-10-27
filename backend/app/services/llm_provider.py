@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, cast
 
 import httpx
 import openai
+from pydantic import BaseModel
 
 from app.core.config import get_settings
 
@@ -49,6 +50,12 @@ class LLMServerUnavailableError(LLMProviderError):
 
 class LLMEmptyResponseError(LLMProviderError):
     """Erro disparado quando o modelo retorna resposta em branco ou sem conteúdo textual."""
+
+    pass
+
+
+class LLMTruncatedResponseError(LLMProviderError):
+    """A saída atingiu o limite de tokens e não pode ser aceita como completa."""
 
     pass
 
@@ -107,6 +114,61 @@ class BaseLLMProvider(ABC):
     ) -> str:
         """Gera resposta textual a partir de lista de mensagens no formato chat."""
         pass
+
+    async def generate_structured(
+        self,
+        messages: List[Dict[str, str]],
+        response_schema: type[BaseModel],
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        """Mantém o protocolo por prompt dos provedores sem JSON Schema nativo."""
+        return await self.generate(messages, temperature=temperature, max_tokens=max_tokens)
+
+
+async def generate_structured_response(
+    provider: BaseLLMProvider,
+    messages: List[Dict[str, str]],
+    response_schema: type[BaseModel],
+    temperature: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+) -> str:
+    """Usa a capacidade declarada pelo provedor, aceitando adaptadores antigos."""
+    structured = getattr(type(provider), "generate_structured", None)
+    if structured is not None:
+        return await structured(provider, messages, response_schema,
+                                temperature=temperature, max_tokens=max_tokens)
+    return await provider.generate(messages, temperature=temperature, max_tokens=max_tokens)
+
+
+def _gemini_response_schema(model: type[BaseModel]) -> Dict[str, Any]:
+    """Converte os contratos para o subconjunto Schema aceito pelo Gemini.
+
+    Restrições como extra=forbid e limites de tamanho seguem obrigatórias no
+    Pydantic local; o endpoint não aceita todas as palavras-chave JSON Schema.
+    """
+    schema = model.model_json_schema()
+    definitions = schema.get("$defs", {})
+
+    def expand(node: Dict[str, Any], references: tuple[str, ...] = ()) -> Dict[str, Any]:
+        reference = node.get("$ref")
+        if reference:
+            if reference in references or not reference.startswith("#/$defs/"):
+                raise ValueError("Contrato Gemini requer referências locais não recursivas.")
+            return expand(definitions[reference.removeprefix("#/$defs/")], references + (reference,))
+        result: Dict[str, Any] = {"type": node["type"].upper()}
+        if "required" in node:
+            result["required"] = node["required"]
+        if "enum" in node:
+            result["enum"] = node["enum"]
+        if "properties" in node:
+            result["properties"] = {name: expand(value, references)
+                                    for name, value in node["properties"].items()}
+        if "items" in node:
+            result["items"] = expand(node["items"], references)
+        return result
+
+    return expand(schema)
 
 
 # ---------------------------------------------------------------------------
@@ -418,45 +480,88 @@ class GeminiLLMProvider(BaseLLMProvider):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> str:
+        return await self._generate(messages, temperature, max_tokens)
+
+    async def generate_structured(
+        self,
+        messages: List[Dict[str, str]],
+        response_schema: type[BaseModel],
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        return await self._generate(messages, temperature, max_tokens, response_schema)
+
+    async def _generate(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+        response_schema: Optional[type[BaseModel]] = None,
+    ) -> str:
         if not messages:
             raise ValueError("A lista de mensagens não pode ser vazia.")
-
-        # Converte mensagens para formato de texto/conteúdo
-        prompt_parts = []
-        for m in messages:
-            role = m.get("role", "user")
-            content = m.get("content", "")
-            prompt_parts.append(f"[{role.upper()}]: {content}")
-        full_prompt = "\n\n".join(prompt_parts)
 
         try:
             from google import genai
             from google.genai import types as genai_types
 
             client = self.client or genai.Client(api_key=self.api_key)
+            system_instruction = "\n\n".join(
+                m["content"] for m in messages if m.get("role") == "system"
+            ) or None
+            contents = [genai_types.Content(
+                role="model" if m.get("role") == "assistant" else "user",
+                parts=[genai_types.Part.from_text(text=m["content"])],
+            ) for m in messages if m.get("role") != "system"]
+            tokens = max_tokens if max_tokens is not None else self.max_tokens
+            structured_config: Dict[str, Any] = {}
+            if response_schema is not None:
+                # O teto inclui raciocínio e JSON final; 256 tokens pode truncar
+                # até a verificação de uma única citação em modelos thinking.
+                tokens = max(tokens, 2048)
+                structured_config = {
+                    "response_mime_type": "application/json",
+                    "response_schema": _gemini_response_schema(response_schema),
+                }
+                if (self.model_name.startswith("gemini-3")
+                        or self.model_name == "gemini-flash-latest"):
+                    structured_config["thinking_config"] = genai_types.ThinkingConfig(
+                        thinking_level="low",
+                    )
+                elif self.model_name.startswith("gemini-2.5-flash"):
+                    structured_config["thinking_config"] = genai_types.ThinkingConfig(
+                        thinking_budget=0,
+                    )
             config = genai_types.GenerateContentConfig(
                 temperature=temperature if temperature is not None else self.temperature,
-                max_output_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+                max_output_tokens=tokens,
+                system_instruction=system_instruction,
+                http_options=genai_types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
+                **structured_config,
             )
 
             # Chamada assíncrona ou síncrona tratada
             if hasattr(client, "aio") and hasattr(client.aio, "models"):
-                response = await client.aio.models.generate_content(
-                    model=self.model_name,
-                    contents=full_prompt,
-                    config=config,
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=self.model_name, contents=contents, config=config,
+                    ),
+                    timeout=self.timeout_seconds,
                 )
             else:
                 loop = asyncio.get_running_loop()
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=self.model_name,
-                        contents=full_prompt,
-                        config=config,
+                response = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: client.models.generate_content(
+                            model=self.model_name, contents=contents, config=config,
+                        ),
                     ),
+                    timeout=self.timeout_seconds,
                 )
 
+        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+            raise LLMTimeoutError("Tempo limite de geração excedido no Gemini.") from exc
         except Exception as exc:
             err_str = str(exc).lower()
             if "402" in err_str or "credits depleted" in err_str or "quota" in err_str or "429" in err_str:
@@ -467,7 +572,23 @@ class GeminiLLMProvider(BaseLLMProvider):
                 raise LLMProviderError(
                     f"Modelo Gemini '{self.model_name}' não encontrado ou indisponível (HTTP 404)."
                 ) from exc
-            raise LLMProviderError(f"Erro na API Gemini: {exc}") from exc
+            raise LLMProviderError(f"Erro na API Gemini ({type(exc).__name__}).") from exc
+
+        candidates = getattr(response, "candidates", None)
+        if isinstance(candidates, list) and candidates:
+            finish = getattr(candidates[0], "finish_reason", None)
+            finish_reason = str(getattr(finish, "value", finish) or "UNKNOWN")
+            usage = getattr(response, "usage_metadata", None)
+            # Sem prompts, documentos, rascunhos ou chaves nos registros.
+            logger.info(
+                "Gemini: contrato=%s término=%s tokens_saida=%s tokens_raciocinio=%s",
+                response_schema.__name__ if response_schema else "text",
+                finish_reason,
+                getattr(usage, "candidates_token_count", None),
+                getattr(usage, "thoughts_token_count", None),
+            )
+            if finish_reason == "MAX_TOKENS":
+                raise LLMTruncatedResponseError("Resposta Gemini truncada pelo limite de tokens.")
 
         text = getattr(response, "text", "")
         if not text or not str(text).strip():
@@ -523,31 +644,51 @@ class FailoverLLMProvider(BaseLLMProvider):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> str:
+        return await self._generate(messages, temperature, max_tokens)
+
+    async def generate_structured(
+        self,
+        messages: List[Dict[str, str]],
+        response_schema: type[BaseModel],
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        return await self._generate(messages, temperature, max_tokens, response_schema)
+
+    async def _generate(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+        response_schema: Optional[type[BaseModel]] = None,
+    ) -> str:
+        async def call(provider: BaseLLMProvider) -> str:
+            if response_schema is not None:
+                return await generate_structured_response(
+                    provider, messages, response_schema,
+                    temperature=temperature, max_tokens=max_tokens,
+                )
+            return await provider.generate(messages, temperature=temperature, max_tokens=max_tokens)
+
         try:
-            result = await self.primary_provider.generate(
-                messages, temperature=temperature, max_tokens=max_tokens
-            )
+            result = await call(self.primary_provider)
             self.last_provider_used = "primary"
             self.last_model_name = getattr(self.primary_provider, "last_model_name", None) or self.primary_provider.model_name
             return result
         except (LLMServerUnavailableError, LLMTimeoutError, LLMEmptyResponseError, LLMProviderError) as primary_exc:
             logger.warning(
-                "Falha no provedor primário (%s: %s). Acionando fallback...",
+                "Falha no provedor primário (%s). Acionando fallback...",
                 type(primary_exc).__name__,
-                primary_exc,
             )
             try:
-                result = await self.fallback_provider.generate(
-                    messages, temperature=temperature, max_tokens=max_tokens
-                )
+                result = await call(self.fallback_provider)
                 self.last_provider_used = "fallback"
                 self.last_model_name = getattr(self.fallback_provider, "last_model_name", None) or self.fallback_provider.model_name
                 return result
             except Exception as fallback_exc:
                 logger.error(
-                    "Falha também no provedor de fallback (%s: %s).",
+                    "Falha também no provedor de fallback (%s).",
                     type(fallback_exc).__name__,
-                    fallback_exc,
                 )
                 raise fallback_exc from primary_exc
 

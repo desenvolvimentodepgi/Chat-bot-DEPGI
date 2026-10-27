@@ -1,5 +1,22 @@
 # Recuperação RAG genérica
 
+## Inventário do painel de indicadores no piloto
+
+Para perguntas diretas sobre a lista completa de indicadores (por exemplo,
+`Quais indicadores temos?` ou `Quais são os indicadores da DEPGI?`), o serviço lê
+todos os chunks da aba configurada em
+`INDICATOR_PANEL_ACTIVE_SHEET` no documento ativo
+`INDICATOR_PANEL_FILE_NAME`. No piloto, a aba vigente confirmada é
+`INDICADORES - 2026_rev02`, com 28 indicadores esperados. A leitura não usa o
+limiar vetorial nem envia o conteúdo ao LLM: extrai os nomes `INDICADOR:` dos
+chunks, elimina nomes repetidos e associa cada nome ao chunk de origem.
+Se o total de nomes distintos diferir de `INDICATOR_PANEL_EXPECTED_COUNT`,
+retorna erro de processamento em vez de uma lista parcial. A resposta informa
+`model_name=deterministic_inventory` e traz citações da planilha com
+`attribution.reason=deterministic_inventory`. Quando uma nova revisão se tornar
+vigente, a aba e o total esperado precisam ser atualizados explicitamente.
+Essa rota não altera os limites nem o limiar da busca RAG para outras perguntas.
+
 O serviço ativo é `backend/app/services/rag_service.py`, importado pelo endpoint
 de chat. O arquivo legado `backend/app/rag_service.py` não participa desse fluxo.
 

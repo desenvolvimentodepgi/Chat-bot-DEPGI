@@ -1,6 +1,7 @@
 """Valida referência literal e suporte semântico, sem inferir fontes por score."""
 
 import json
+import logging
 import re
 from typing import Optional
 
@@ -8,7 +9,9 @@ from pydantic import ValidationError
 
 from app.models.attribution import AnswerDraft, AttributionDiagnostics, SupportVerdict
 from app.models.retrieval import NormalizedEvidence, SourceCitation
-from app.services.llm_provider import BaseLLMProvider
+from app.services.llm_provider import BaseLLMProvider, generate_structured_response
+
+logger = logging.getLogger(__name__)
 
 GENERATION_CONTRACT = '''
 Retorne SOMENTE JSON válido, sem markdown externo, no formato:
@@ -17,6 +20,8 @@ Cada text deve ser uma afirmação atômica; se precisar de duas fontes para dua
 informações, separe em duas afirmações. Os IDs são os números de FONTE [n].
 Use apenas fontes que sustentem a afirmação, nunca documentos só relacionados ao
 tema. Copie quote do Trecho da fonte, sem alterar valores, negações ou sujeitos.
+Não use reticências em quote: copie um trecho contínuo, incluindo colunas
+intermediárias de uma tabela quando houver.
 Não acrescente conclusões sem suporte. Para conflitos, apresente as variantes
 atribuídas a seus documentos, sem eleger uma como vigente.
 Se não houver evidência suficiente, retorne {"claims":[]}.
@@ -53,6 +58,33 @@ def _literal(text: str) -> str:
     return " ".join(text.split())
 
 
+def _expand_ellipsis_quote(quote: str, context: str) -> str | None:
+    """Restaura apenas um intervalo único e contínuo explicitado pela fonte.
+
+    O modelo às vezes abrevia uma linha de tabela com `...`. A expansão usa as
+    duas âncoras literais; ambiguidades e intervalos acima do contrato falham.
+    """
+    parts = re.split(r"(?:\.{3}|…)", _literal(quote))
+    if len(parts) != 2:
+        return None
+    start_text, end_text = (part.strip() for part in parts)
+    if len(start_text) < 12 or len(end_text) < 5:
+        return None
+    source = _literal(context)
+    if source.count(start_text) != 1:
+        return None
+    start = source.index(start_text)
+    after_start = start + len(start_text)
+    end = source.find(end_text, after_start)
+    if end < 0 or source.find(end_text, end + len(end_text)) >= 0:
+        return None
+    # Um prazo localizado na linha seguinte não pode ser atribuído ao registro anterior.
+    if re.search(r"\b(?:ANEXO\s+[IVX]+\s*-|POL-\d+\s*-)", source[after_start:end], re.I):
+        return None
+    expanded = source[start:end + len(end_text)]
+    return expanded if len(expanded) <= 1500 else None
+
+
 async def validate_attribution(raw: str, query: str, evidences: list[NormalizedEvidence],
                                provider: BaseLLMProvider) -> AttributionDiagnostics:
     diagnostic = AttributionDiagnostics(status="rejected")
@@ -61,6 +93,7 @@ async def validate_attribution(raw: str, query: str, evidences: list[NormalizedE
             raise ValueError("oversized draft")
         draft = AnswerDraft.model_validate_json(_json_payload(raw))
     except (ValidationError, ValueError):
+        logger.warning("Contrato RAG rejeitado: invalid_generation_contract")
         diagnostic.reason = "invalid_generation_contract"
         return diagnostic
     if not draft.claims:
@@ -74,10 +107,16 @@ async def validate_attribution(raw: str, query: str, evidences: list[NormalizedE
     for claim_index, claim in enumerate(draft.claims):
         for citation in claim.citations:
             evidence = available.get(citation.evidence_id)
-            if (evidence is None or not _literal(citation.quote)
-                    or _literal(citation.quote) not in _literal(evidence.context_content or "")):
+            if evidence is None or not _literal(citation.quote):
                 diagnostic.reason = "unknown_evidence_or_quote"
                 return diagnostic
+            context = evidence.context_content or ""
+            if _literal(citation.quote) not in _literal(context):
+                expanded = _expand_ellipsis_quote(citation.quote, context)
+                if expanded is None:
+                    diagnostic.reason = "unknown_evidence_or_quote"
+                    return diagnostic
+                citation = citation.model_copy(update={"quote": expanded})
             citation_id = f"C{len(pairs) + 1}"
             references[citation_id] = (claim_index, citation)
             pairs.append({"citation_id": citation_id, "claim": claim.text, **citation.model_dump()})
@@ -97,10 +136,10 @@ async def validate_attribution(raw: str, query: str, evidences: list[NormalizedE
     verification = ""
     for attempt in range(2):
         try:
-            verification = await provider.generate([
+            verification = await generate_structured_response(provider, [
                 {"role": "system", "content": VERIFICATION_PROMPT},
                 {"role": "user", "content": payload},
-            ], temperature=0.0, max_tokens=256)
+            ], SupportVerdict, temperature=0.0, max_tokens=256)
             break
         except Exception as exc:
             if attempt == 0 and ("429" in str(exc) or "quota" in str(exc).lower()):
@@ -111,6 +150,7 @@ async def validate_attribution(raw: str, query: str, evidences: list[NormalizedE
     try:
         verdict = SupportVerdict.model_validate_json(_json_payload(verification))
     except (ValidationError, ValueError):
+        logger.warning("Contrato RAG rejeitado: invalid_verification_contract")
         diagnostic.reason = "invalid_verification_contract"
         return diagnostic
     ids = [check.citation_id for check in verdict.checks]

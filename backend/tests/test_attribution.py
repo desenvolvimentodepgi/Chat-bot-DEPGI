@@ -169,6 +169,59 @@ async def test_ocr_whitespace_is_allowed_without_altering_words():
 
 
 @pytest.mark.anyio
+async def test_table_ellipsis_is_expanded_to_unique_literal_span_before_verification():
+    content = ("ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC\n"
+               "Servidor de Arquivos e Google Drive\nOrdem cronológica\n2 anos")
+    quoted = "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC ... 2 anos"
+    rag, llm, _ = setup([{"content": content, "page_number": 22}],
+                        draft(("O prazo do SIPOC é de 2 anos.", [("1", quoted)])), verdict(True))
+    response = await rag.answer_query("Qual o prazo de retenção do SIPOC?")
+    assert response.grounding_status == "answered"
+    expanded = response.sources[0].supporting_quotes[0]
+    assert "Servidor de Arquivos e Google Drive" in expanded
+    assert "..." not in expanded
+    payload = json.loads(llm.generate.call_args_list[1].args[0][1]["content"])
+    assert payload["pairs"][0]["quote"] == expanded
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("quoted", [
+    "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC ... 3 anos",
+    "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC ... 2 anos ... outro prazo",
+])
+async def test_table_ellipsis_does_not_invent_or_skip_unanchored_content(quoted):
+    content = "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC\nColuna intermediária\n2 anos"
+    rag, llm, _ = setup([{"content": content}],
+                        draft(("O prazo do SIPOC é de 2 anos.", [("1", quoted)])))
+    response = await rag.answer_query("Qual o prazo de retenção do SIPOC?")
+    assert response.attribution.reason == "unknown_evidence_or_quote"
+    assert llm.generate.await_count == 1
+
+
+@pytest.mark.anyio
+async def test_table_ellipsis_cannot_borrow_next_record_retention():
+    content = ("ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC\n2 anos\n"
+               "ANEXO IV - OBJETIVOS E INDICADORES DO SGQ\n3 anos")
+    rag, llm, _ = setup([{"content": content}],
+                        draft(("O prazo do SIPOC é de 3 anos.",
+                               [("1", "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC ... 3 anos")])))
+    response = await rag.answer_query("Qual o prazo de retenção do SIPOC?")
+    assert response.attribution.reason == "unknown_evidence_or_quote"
+    assert llm.generate.await_count == 1
+
+
+@pytest.mark.anyio
+async def test_ellipsis_expansion_still_requires_semantic_verification():
+    content = "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC\nColuna intermediária\n2 anos"
+    rag, _, _ = setup([{"content": content}],
+                      draft(("O prazo do SIPOC é de 3 anos.",
+                             [("1", "ANEXO III - MAPEAMENTO DE PROCESSO - SIPOC ... 2 anos")])),
+                      verdict(False))
+    response = await rag.answer_query("Qual o prazo de retenção do SIPOC?")
+    assert response.attribution.reason == "unsupported_claim"
+
+
+@pytest.mark.anyio
 async def test_unused_curated_distractor_does_not_label_answer_as_curated():
     curated = {"method": "curation", "file_name": "Curadoria", "similarity": 0.86,
                "content": "Origem: Curadoria Institucional | Item: curator-1 | Hash: h\n"

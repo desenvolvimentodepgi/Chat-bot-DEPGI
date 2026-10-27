@@ -9,7 +9,8 @@ from app.models.retrieval import RetrievalDiagnostics, RetrievalPlan
 from app.models.schemas import ChatQueryResponse
 from app.services.rag_service import RagService, UNANSWERED_STANDARD_MESSAGE
 from app.services.retrieval import (
-    build_retrieval_plan, classify_query, group_evidences, normalize_candidates, select_context,
+    build_retrieval_plan, classify_query, focus_comparison_evidences,
+    group_evidences, normalize_candidates, select_context,
 )
 
 
@@ -108,6 +109,43 @@ async def test_conflict_is_detected_without_llm_wording():
     prompt = llm.generate.call_args_list[0].args[0][1]["content"]
     assert "META: 85%" in prompt and "META: 90%" in prompt
     assert result.retrieval.omitted_as_duplicate == 0
+
+
+@pytest.mark.anyio
+async def test_unrelated_spreadsheet_conflicts_do_not_block_manual_comparison():
+    manual = {
+        "id": "manual-page-2", "file_name": "Manual.pdf", "page_number": 2,
+        "similarity": 0.85,
+        "content": ("IT Instrução de Trabalho começa e termina no mesmo setor. "
+                    "POP Procedimento Operacional Padrão recebe ou encaminha a outra área."),
+    }
+    rag, _, llm = service([manual, record("Prazo", value="85%"),
+                           record("Prazo", rev=1, value="90%")])
+    result = await rag.answer_query(
+        "Qual é a diferença entre uma Instrução de Trabalho (IT) e um "
+        "Procedimento Operacional Padrão (POP)?")
+    assert result.grounding_status == "answered"
+    assert result.attribution.status == "verified"
+    assert [source.chunk_id for source in result.consulted_sources] == ["manual-page-2"]
+    assert result.conflicts == []
+    assert "possíveis divergências" not in result.answer
+    prompt = llm.generate.call_args_list[0].args[0][1]["content"]
+    assert "Manual.pdf" in prompt and "Documento_rev" not in prompt
+
+
+def test_relevant_comparison_variants_remain_together():
+    question = "Compare Instrução de Trabalho IT e Procedimento Operacional Padrão POP"
+    chunks = [
+        {"id": "a", "entity_key": "it-pop", "similarity": 0.9,
+         "content": "IT Instrução de Trabalho; POP Procedimento Operacional Padrão\nREGRA: setor"},
+        {"id": "b", "entity_key": "it-pop", "similarity": 0.8,
+         "content": "IT Instrução de Trabalho; POP Procedimento Operacional Padrão\nREGRA: outra área"},
+        record("Prazo"),
+    ]
+    focused = focus_comparison_evidences(question, normalize_candidates(chunks))
+    groups, conflicts = group_evidences(focused)
+    assert {group.chunk_id for group in groups} == {"a", "b"}
+    assert len(conflicts) == 1 and conflicts[0].fields == ["regra"]
 
 
 @pytest.mark.anyio
