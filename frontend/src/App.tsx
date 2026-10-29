@@ -1,7 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { AmbientGlow } from './components/AmbientGlow';
-import { Navbar } from './components/Navbar';
 import { LoginScreen } from './pages/LoginScreen';
 import { ChatScreen } from './pages/ChatScreen';
 import { CurationScreen } from './pages/CurationScreen';
@@ -17,22 +15,15 @@ const MainApp: React.FC = () => {
     }
   }, [isAdmin, currentTab]);
 
-  return (
-    <>
-      <AmbientGlow />
-      <div className="app-root">
-        {!isAuthenticated ? (
-          <LoginScreen />
-        ) : (
-          <>
-            <Navbar currentTab={currentTab} onSelectTab={(tab) => setCurrentTab(tab)} />
-            {currentTab === 'chat' && <ChatScreen />}
-            {currentTab === 'curation' && <CurationScreen />}
-          </>
-        )}
-      </div>
-    </>
-  );
+  if (!isAuthenticated) {
+    return <LoginScreen />;
+  }
+
+  if (currentTab === 'chat') {
+    return <ChatScreen onNavigateCuration={() => setCurrentTab('curation')} />;
+  }
+
+  return <CurationScreen onNavigateChat={() => setCurrentTab('chat')} />;
 };
 
 export const App: React.FC = () => {

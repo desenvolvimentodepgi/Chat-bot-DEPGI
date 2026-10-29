@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import '@testing-library/jest-dom';
 import App from '../App';
 
 describe('Controle de Acesso e RBAC', () => {
@@ -61,7 +62,7 @@ describe('Controle de Acesso e RBAC', () => {
     const logoutBtn = screen.getByRole('button', { name: /Sair/i });
     fireEvent.click(logoutBtn);
 
-    expect(screen.getByRole('button', { name: /Entrar no Sistema/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Entrar/i })).toBeInTheDocument();
     expect(localStorage.getItem('emserh_jwt_token')).toBeNull();
   });
 });

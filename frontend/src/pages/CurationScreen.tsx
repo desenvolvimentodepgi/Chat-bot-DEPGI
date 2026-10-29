@@ -1,21 +1,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api, CurationItem, CurationStatus, SourceCitation } from '../services/api';
-import {
-  ClipboardCheck,
-  CheckCircle2,
-  XCircle,
-  UploadCloud,
-  Lock,
-  FileText,
-  AlertTriangle,
-  Loader2,
-  Filter,
-  Info,
-} from 'lucide-react';
+import { deduplicateSources } from '../utils/sources';
+import './curation.css';
 
-export const CurationScreen: React.FC = () => {
-  const { token, isAdmin } = useAuth();
+export interface CurationScreenProps {
+  onNavigateChat?: () => void;
+}
+
+export const CurationScreen: React.FC<CurationScreenProps> = ({ onNavigateChat }) => {
+  const { user, token, isAdmin, logout, toggleTheme } = useAuth();
 
   // Estados principais
   const [items, setItems] = useState<CurationItem[]>([]);
@@ -27,12 +21,28 @@ export const CurationScreen: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
+  // Responsividade e Navegação Mobile
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+
   // Campos de edição no item selecionado
   const [validatedAnswerText, setValidatedAnswerText] = useState('');
   const [reviewerNotesText, setReviewerNotesText] = useState('');
   const [rejectionReasonText, setRejectionReasonText] = useState('');
 
-  // 1. Carregamento de Itens da Fila
+  // Identificação do usuário logado
+  const userName = user?.nome || (user?.email ? user.email.split('@')[0] : 'Alicio Souza');
+  const userInitials = user?.nome
+    ? user.nome
+        .split(' ')
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0].toUpperCase())
+        .join('')
+    : 'AS';
+  const profileBadge = user?.role ? user.role.toUpperCase() : 'ADMIN';
+
+  // 1. Carregamento dos itens reais da fila a partir da API do banco
   const loadCurationItems = useCallback(async () => {
     if (!token || !isAdmin) return;
     setLoading(true);
@@ -78,6 +88,7 @@ export const CurationScreen: React.FC = () => {
     setReviewerNotesText(item.reviewer_notes || '');
     setRejectionReasonText('');
     setErrorMsg(null);
+    setMobileShowDetail(true);
   };
 
   // 2. Ação: Salvar Resposta Validada (Rascunho)
@@ -187,9 +198,11 @@ export const CurationScreen: React.FC = () => {
 
       const published = await api.publishCuration(selectedItem.id, token);
       setSelectedItem(published);
-      setSuccessToast(isAlreadyPublished
-        ? 'Resposta publicada e sincronizada com o acervo de busca.'
-        : 'Item homologado e publicado com sucesso no acervo documental!');
+      setSuccessToast(
+        isAlreadyPublished
+          ? 'Resposta publicada e sincronizada com o acervo de busca.'
+          : 'Item homologado e publicado com sucesso no acervo documental!'
+      );
       setTimeout(() => setSuccessToast(null), 5000);
       loadCurationItems();
     } catch (err: any) {
@@ -199,16 +212,38 @@ export const CurationScreen: React.FC = () => {
     }
   };
 
-  // Proteção RBAC Estrita de Visualização
+  const formatEscalationReason = (reason: string): string => {
+    switch (reason) {
+      case 'no_evidence':
+        return 'Sem evidência documental';
+      case 'manual_review':
+        return 'Revisão manual';
+      case 'processing_error':
+        return 'Erro de processamento';
+      case 'user_reported_incorrect':
+        return 'Sinalizado pelo usuário';
+      case 'conflicted':
+        return 'Fontes divergentes';
+      default:
+        return reason || 'Triagem padrão';
+    }
+  };
+
+  // Proteção RBAC de Acesso
   if (!isAdmin) {
     return (
-      <div className="card-ds" style={{ textAlign: 'center', padding: '60px 20px', margin: '40px auto', maxWidth: '600px' }}>
-        <Lock size={44} color="#dc2626" style={{ margin: '0 auto 16px auto' }} />
-        <h2 style={{ fontSize: '20px', fontWeight: 800, marginBottom: '8px' }}>Acesso Restrito</h2>
-        <p style={{ color: 'var(--text--secondary)', fontSize: '14px', lineHeight: 1.5 }}>
-          A esteira de curadoria é restrita a administradores ativos da EMSERH. Seu perfil não possui permissão para visualizar
-          ou gerenciar pendências institucionais.
-        </p>
+      <div className="app-shell">
+        <main className="curation-main" style={{ display: 'grid', placeItems: 'center', padding: '40px 20px' }}>
+          <div style={{ textAlign: 'center', maxWidth: '520px' }}>
+            <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#DC2626', marginBottom: '8px' }}>
+              Acesso Restrito
+            </h2>
+            <p style={{ color: 'var(--curation-text-secondary)', fontSize: '14px', lineHeight: 1.5 }}>
+              A esteira de curadoria é restrita a administradores ativos da EMSERH. Seu perfil não possui permissão
+              para visualizar ou gerenciar pendências institucionais.
+            </p>
+          </div>
+        </main>
       </div>
     );
   }
@@ -216,343 +251,503 @@ export const CurationScreen: React.FC = () => {
   const isPublished = selectedItem?.status === 'published';
 
   return (
-    <div className="curation-container">
-      {/* Barra de Cabeçalho e Filtros */}
-      <div className="curation-header-bar">
-        <div>
-          <h2 style={{ fontSize: '24px', fontWeight: 800, letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <ClipboardCheck size={26} color="var(--emserh-blue-2)" />
-            <span>Esteira de Curadoria Mínima</span>
-          </h2>
-          <p style={{ color: 'var(--text--secondary)', fontSize: '13.5px', marginTop: '4px' }}>
-            Triagem, edição de respostas oficiais, aprovação e publicação de conhecimento homologado.
-          </p>
+    <div className="app-shell">
+      {/* Backdrop para fechar menu no mobile */}
+      {mobileMenuOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Barra Lateral Institucional (Igual ao Chat) */}
+      <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
+        <div className="brand">
+          <img
+            src="/assets/emserh-logo-transparent.png"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.src.includes('emserh-logo.png')) {
+                target.src = '/assets/emserh-logo.png';
+              }
+            }}
+            alt="EMSERH — Empresa Maranhense de Serviços Hospitalares. Por uma saúde melhor."
+            className="brand__logo"
+            width={175}
+            height={52}
+          />
+          <hr className="brand__divider" />
+          <p className="brand__identity">EMSERH - DEPGI</p>
         </div>
 
-        {/* Abas de Filtro de Status (Sem status 'archived') */}
-        <div className="filter-tabs" role="tablist">
-          <Filter size={15} style={{ marginLeft: '8px', color: 'var(--text--tertiary)' }} />
-          {(['all', 'pending', 'approved', 'rejected', 'published'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              className={`filter-tab-btn ${statusFilter === st ? 'active' : ''}`}
-              onClick={() => setStatusFilter(st)}
-              data-testid={`filter-${st}-btn`}
+        {/* Navegação Primária */}
+        <nav className="primary-nav" aria-label="Navegação principal">
+          <button
+            type="button"
+            className="nav-item"
+            id="nav-chat-btn"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onNavigateChat?.();
+            }}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
             >
-              {st === 'all' && 'Todas'}
-              {st === 'pending' && 'Pendentes'}
-              {st === 'approved' && 'Aprovadas'}
-              {st === 'rejected' && 'Rejeitadas'}
-              {st === 'published' && 'Publicadas'}
+              <path d="M21 15a2 2 0 0 1-2 2H7l-5 5V4a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2z" />
+            </svg>
+            <span>Chat</span>
+          </button>
+
+          <button
+            type="button"
+            className="nav-item"
+            aria-current="page"
+            id="nav-curation-btn"
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="5" y="4" width="14" height="18" rx="2" />
+              <rect x="9" y="2" width="6" height="4" rx="1" />
+              <path d="m9 14 2 2 4-4" />
+            </svg>
+            <span>Curadoria</span>
+          </button>
+        </nav>
+
+        <div className="sidebar__spacer" />
+
+        {/* Rodapé da Conta */}
+        <div className="account-footer">
+          <hr className="account-footer__divider" style={{ marginTop: 0 }} />
+          <div className="account-summary">
+            <div className="account-summary__avatar" aria-hidden="true">
+              {userInitials}
+            </div>
+            <span className="account-summary__name">{userName}</span>
+            <span className="account-summary__badge">{profileBadge}</span>
+          </div>
+
+          <hr className="account-footer__divider" />
+
+          <button
+            type="button"
+            id="theme-toggle"
+            className="account-action"
+            onClick={toggleTheme}
+            aria-label="Night Mode"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20.9 13.2A9 9 0 0 1 10.8 3.1a9 9 0 1 0 10.1 10.1Z" />
+            </svg>
+            <span>Night Mode</span>
+          </button>
+
+          <button
+            type="button"
+            id="logout"
+            className="account-action"
+            onClick={logout}
+            aria-label="Sair"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+            </svg>
+            <span>Sair</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Conteúdo Principal da Curadoria */}
+      <main className="curation-main">
+        {/* Cabeçalho */}
+        <div className="curation-header-bar">
+          <div className="curation-header-top">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label="Abrir menu"
+              onClick={() => setMobileMenuOpen(true)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="4" y1="12" x2="20" y2="12" />
+                <line x1="4" y1="6" x2="20" y2="6" />
+                <line x1="4" y1="18" x2="20" y2="18" />
+              </svg>
             </button>
-          ))}
-        </div>
-      </div>
 
-      {/* Alertas */}
-      {errorMsg && (
-        <div className="alert-box alert-error" role="alert">
-          <AlertTriangle size={18} />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {successToast && (
-        <div className="alert-box alert-success" role="status">
-          <CheckCircle2 size={18} />
-          <span>{successToast}</span>
-        </div>
-      )}
-
-      {/* Layout Duas Colunas: Lista e Detalhe */}
-      <div className="curation-layout">
-        {/* Coluna Esquerda: Lista de Itens */}
-        <div className="card-ds" style={{ padding: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', paddingBottom: '8px', borderBottom: '1px solid var(--border--primary)' }}>
-            <span style={{ fontWeight: 700, fontSize: '13px' }}>Itens na Fila</span>
-            <span className="brand-tag">{totalCount} registros</span>
+            <div>
+              <h1 className="page-title">Curadoria institucional</h1>
+              <p className="page-subtitle">
+                Triagem, revisão e publicação de conhecimento homologado.
+                <span className="subtitle-badge">Esteira de Curadoria Mínima</span>
+              </p>
+            </div>
           </div>
 
-          {loading ? (
-            <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text--tertiary)' }}>
-              <Loader2 size={24} style={{ animation: 'spinSlow 1s linear infinite', margin: '0 auto 8px auto' }} />
-              <p style={{ fontSize: '13px' }}>Carregando pendências...</p>
-            </div>
-          ) : items.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '40px 10px', color: 'var(--text--secondary)', fontSize: '13px' }}>
-              Nenhum item encontrado para o filtro selecionado.
-            </div>
-          ) : (
-            <div className="curation-list" data-testid="curation-items-list">
-              {items.map((item) => (
-                <div
-                  key={item.id}
-                  className={`curation-card ${selectedItem?.id === item.id ? 'selected' : ''}`}
-                  onClick={() => handleSelectItem(item)}
-                  data-testid={`curation-card-${item.id}`}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                    <span className={`status-badge ${item.status}`}>
-                      {item.status === 'pending' && 'Pendente'}
-                      {item.status === 'approved' && 'Aprovada'}
-                      {item.status === 'rejected' && 'Rejeitada'}
-                      {item.status === 'published' && 'Publicada'}
-                    </span>
-                    <span style={{ fontSize: '10.5px', color: 'var(--text--tertiary)', fontFamily: 'var(--font-mono)' }}>
-                      {new Date(item.created_at).toLocaleDateString('pt-BR')}
-                    </span>
-                  </div>
-
-                  <p style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text--primary)', lineHeight: 1.35 }}>
-                    {item.user_question.length > 75 ? `${item.user_question.slice(0, 75)}...` : item.user_question}
-                  </p>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'var(--text--tertiary)' }}>
-                    <span>Motivo:</span>
-                    <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--text--secondary)' }}>
-                      {item.escalation_reason}
-                    </code>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          {/* Abas de Filtros por Situação */}
+          <div className="status-filters" role="group" aria-label="Filtrar registros por situação">
+            {(['all', 'pending', 'approved', 'rejected', 'published'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                className="status-filter"
+                aria-pressed={statusFilter === st}
+                onClick={() => setStatusFilter(st)}
+                data-testid={`filter-${st}-btn`}
+              >
+                {st === 'all' && 'Todas'}
+                {st === 'pending' && 'Pendentes'}
+                {st === 'approved' && 'Aprovadas'}
+                {st === 'rejected' && 'Rejeitadas'}
+                {st === 'published' && 'Publicadas'}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Coluna Direita: Workspace de Revisão do Item Selecionado */}
-        {selectedItem ? (
-          <div className="curation-detail-pane" data-testid="curation-detail-pane">
-            {/* Cabeçalho do Detalhe com Status e Alerta de Publicado */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                  <span className={`status-badge ${selectedItem.status}`}>
-                    {selectedItem.status === 'pending' && 'Pendente de Revisão'}
-                    {selectedItem.status === 'approved' && 'Aprovada'}
-                    {selectedItem.status === 'rejected' && 'Rejeitada'}
-                    {selectedItem.status === 'published' && 'Publicada no Acervo'}
-                  </span>
-                  <span style={{ fontSize: '11px', color: 'var(--text--tertiary)', fontFamily: 'var(--font-mono)' }}>
-                    ID: {selectedItem.id.slice(0, 8)}...
-                  </span>
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--text--secondary)' }}>
-                  Registrado em: {new Date(selectedItem.created_at).toLocaleString('pt-BR')}
-                  {selectedItem.published_at && (
-                    <> · Publicado em: {new Date(selectedItem.published_at).toLocaleString('pt-BR')}</>
-                  )}
-                </div>
-              </div>
-
-              {isPublished && (
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 14px',
-                    borderRadius: 'var(--radius-max)',
-                    backgroundColor: 'rgba(46, 125, 50, 0.12)',
-                    color: '#2e7d32',
-                    border: '1px solid rgba(46, 125, 50, 0.3)',
-                    fontSize: '12.5px',
-                    fontWeight: 700,
-                  }}
-                  data-testid="published-lock-indicator"
-                >
-                  <Lock size={14} />
-                  <span>Registro Imutável (Somente Leitura)</span>
-                </div>
-              )}
-            </div>
-
-            {/* Pergunta do Colaborador */}
-            <div className="form-group">
-              <label className="form-label">
-                <FileText size={14} /> Pergunta do Colaborador
-              </label>
-              <div
-                style={{
-                  padding: '14px 18px',
-                  backgroundColor: 'var(--background--secondary)',
-                  borderRadius: 'var(--radius-s)',
-                  fontSize: '14.5px',
-                  fontWeight: 600,
-                  color: 'var(--text--primary)',
-                  lineHeight: 1.45,
-                }}
-              >
-                {selectedItem.user_question}
-              </div>
-            </div>
-
-            {/* Resposta Gerada pelo RAG */}
-            <div className="form-group">
-              <label className="form-label">Resposta Gerada Originalmente pelo Modelo</label>
-              <div
-                style={{
-                  padding: '12px 16px',
-                  backgroundColor: 'var(--background--default)',
-                  border: '1px solid var(--border--primary)',
-                  borderRadius: 'var(--radius-s)',
-                  fontSize: '13.5px',
-                  color: selectedItem.generated_answer ? 'var(--text--primary)' : 'var(--text--tertiary)',
-                  fontStyle: selectedItem.generated_answer ? 'normal' : 'italic',
-                  lineHeight: 1.5,
-                }}
-              >
-                {selectedItem.generated_answer || 'Nenhuma resposta gerada (pergunta não fundamentada ou erro de IA).'}
-              </div>
-            </div>
-
-            {/* Fontes Recuperadas */}
-            {selectedItem.retrieved_sources && selectedItem.retrieved_sources.length > 0 && (
-              <div className="form-group">
-                <label className="form-label">Fontes Documentais Anexadas ({selectedItem.retrieved_sources.length})</label>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {selectedItem.retrieved_sources.map((src: SourceCitation, i: number) => (
-                    <div
-                      key={i}
-                      style={{
-                        padding: '10px 14px',
-                        backgroundColor: 'var(--background--secondary)',
-                        borderRadius: 'var(--radius-xs)',
-                        fontSize: '12px',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                      }}
-                    >
-                      <span style={{ fontWeight: 600, color: 'var(--emserh-blue-1)' }}>{src.file_name}</span>
-                      {src.similarity && <span>Similaridade: {Math.round(src.similarity * 100)}%</span>}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Editor de Resposta Validada */}
-            <div className="form-group">
-              <label className="form-label" htmlFor="validated-answer-input">
-                Resposta Oficial Validada pela Curadoria {isPublished ? '(Bloqueada)' : '(Obrigatória para Publicação)'}
-              </label>
-              <textarea
-                id="validated-answer-input"
-                className="form-textarea"
-                placeholder="Redija a resposta oficial institucional homologada..."
-                value={validatedAnswerText}
-                onChange={(e) => setValidatedAnswerText(e.target.value)}
-                disabled={isPublished || actionLoading}
-                readOnly={isPublished}
-                data-testid="validated-answer-textarea"
-              />
-            </div>
-
-            {/* Anotações Internas do Revisor */}
-            <div className="form-group">
-              <label className="form-label" htmlFor="reviewer-notes-input">
-                Anotações do Curador / Justificativa
-              </label>
-              <input
-                id="reviewer-notes-input"
-                type="text"
-                className="form-input"
-                placeholder="Ex: Validado com base no Manual SGQ Rev04, Seção 3.2"
-                value={reviewerNotesText}
-                onChange={(e) => setReviewerNotesText(e.target.value)}
-                disabled={isPublished || actionLoading}
-                readOnly={isPublished}
-              />
-            </div>
-
-            {/* Barra de Ações Administrativas (Bloqueada para itens publicados) */}
-            {!isPublished ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginTop: '12px', paddingTop: '16px', borderTop: '1px solid var(--border--primary)' }}>
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <button
-                    type="button"
-                    className="btn-ds btn-ds-secondary btn-ds-sm"
-                    onClick={handleSaveAnswer}
-                    disabled={actionLoading}
-                    data-testid="save-answer-btn"
-                  >
-                    Salvar Rascunho
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn-ds btn-ds-danger btn-ds-sm"
-                    onClick={handleReject}
-                    disabled={actionLoading}
-                    data-testid="reject-item-btn"
-                  >
-                    <XCircle size={15} />
-                    <span>Rejeitar</span>
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <button
-                    type="button"
-                    className="btn-ds btn-ds-secondary"
-                    onClick={handleApprove}
-                    disabled={actionLoading}
-                    data-testid="approve-item-btn"
-                  >
-                    <CheckCircle2 size={16} color="var(--emserh-blue-2)" />
-                    <span>Aprovar</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn-ds btn-ds-emserh"
-                    onClick={handlePublish}
-                    disabled={actionLoading || !validatedAnswerText.trim()}
-                    data-testid="publish-item-btn"
-                  >
-                    <UploadCloud size={16} />
-                    <span>Publicar no Acervo</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '12px 16px',
-                  borderRadius: 'var(--radius-s)',
-                  backgroundColor: 'var(--background--secondary)',
-                  color: 'var(--text--secondary)',
-                  fontSize: '12.5px',
-                  marginTop: '10px',
-                }}
-              >
-                <Info size={16} color="var(--emserh-blue-1)" />
-                <span>
-                  Este registro foi homologado e sua resposta é imutável. Você pode sincronizar novamente a resposta validada
-                  com o acervo de busca sem alterar o registro de curadoria.
-                </span>
-                <button
-                  type="button"
-                  className="btn-ds btn-ds-secondary"
-                  onClick={handlePublish}
-                  disabled={actionLoading}
-                  data-testid="resync-published-item-btn"
-                >
-                  <UploadCloud size={16} />
-                  <span>{actionLoading ? 'Sincronizando…' : 'Sincronizar acervo de busca'}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="card-ds" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '300px', color: 'var(--text--tertiary)' }}>
-            Selecione uma dúvida da fila para inspecionar e revisar.
+        {/* Alertas */}
+        {errorMsg && (
+          <div className="toast-notification" style={{ backgroundColor: '#FEF2F2', borderColor: '#FCA5A5', color: '#B91C1C' }} role="alert">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <span>{errorMsg}</span>
           </div>
         )}
-      </div>
+
+        {successToast && (
+          <div className="toast-notification" role="status" aria-live="polite">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+            <span>{successToast}</span>
+          </div>
+        )}
+
+        {/* Workspace em Duas Colunas */}
+        <div className="curation-workspace">
+          {/* Coluna Esquerda: Itens na Fila */}
+          <section className={`queue-panel ${mobileShowDetail ? 'mobile-hidden' : ''}`}>
+            <header className="queue-header">
+              <h2 className="queue-title">Itens na fila</h2>
+              <span className="queue-count">{totalCount} registros</span>
+            </header>
+
+            {loading ? (
+              <div style={{ textAlign: 'center', padding: '40px 10px', color: 'var(--curation-text-secondary)', fontSize: '13px' }}>
+                Carregando registros da esteira...
+              </div>
+            ) : items.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '40px 16px', color: 'var(--curation-text-secondary)', fontSize: '13px' }}>
+                Nenhum item encontrado para o filtro selecionado.
+              </div>
+            ) : (
+              <ul className="queue-list" data-testid="curation-items-list">
+                {items.map((item) => {
+                  const isSelected = selectedItem?.id === item.id;
+                  return (
+                    <li key={item.id} className="queue-item">
+                      <button
+                        type="button"
+                        className="queue-item__btn"
+                        aria-current={isSelected ? 'true' : undefined}
+                        onClick={() => handleSelectItem(item)}
+                        data-testid={`curation-card-${item.id}`}
+                      >
+                        <div className="queue-item__top">
+                          <span className={`status-badge status-badge--${item.status}`}>
+                            {item.status === 'pending' && 'Pendente'}
+                            {item.status === 'approved' && 'Aprovada'}
+                            {item.status === 'rejected' && 'Rejeitada'}
+                            {item.status === 'published' && 'Publicada'}
+                          </span>
+                          <span className="queue-date">
+                            {new Date(item.created_at).toLocaleDateString('pt-BR')}
+                          </span>
+                        </div>
+
+                        <p className="queue-item__question">{item.user_question}</p>
+
+                        <p className="queue-item__reason">
+                          <strong>Motivo: </strong>
+                          <span>{formatEscalationReason(item.escalation_reason)}</span>
+                        </p>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* Coluna Direita: Formulário de Revisão do Item Selecionado */}
+          <section className={`review-panel ${!mobileShowDetail ? 'mobile-hidden' : ''}`} data-testid="curation-detail-pane">
+            {selectedItem ? (
+              <>
+                <button
+                  type="button"
+                  className="mobile-back-btn"
+                  onClick={() => setMobileShowDetail(false)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="14" height="14">
+                    <polyline points="15 18 9 12 15 6" />
+                  </svg>
+                  <span>Voltar à fila</span>
+                </button>
+
+                <div className="review-scroll">
+                  {/* Metadados do Registro */}
+                  <div className="record-meta">
+                    <div className="record-meta__top">
+                      <span className={`status-badge status-badge--${selectedItem.status}`}>
+                        {selectedItem.status === 'pending' && 'Pendente de revisão'}
+                        {selectedItem.status === 'approved' && 'Aprovada'}
+                        {selectedItem.status === 'rejected' && 'Rejeitada'}
+                        {selectedItem.status === 'published' && 'Publicada no Acervo'}
+                      </span>
+                      <span className="record-id">ID: {selectedItem.id.slice(0, 10)}...</span>
+
+                      {isPublished && (
+                        <span className="published-lock-badge" data-testid="published-lock-indicator">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="12" height="12">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                          </svg>
+                          <span>Registro Imutável (Somente Leitura)</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="record-date">
+                      Registrado em: {new Date(selectedItem.created_at).toLocaleString('pt-BR')}
+                      {selectedItem.published_at && (
+                        <> · Publicado em: {new Date(selectedItem.published_at).toLocaleString('pt-BR')}</>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 1. Pergunta do Colaborador */}
+                  <div className="review-field-group">
+                    <label className="review-field-label">Pergunta do colaborador</label>
+                    <div className="readonly-box">{selectedItem.user_question}</div>
+                  </div>
+
+                  {/* 2. Resposta Gerada Originalmente pelo Modelo */}
+                  <div className="review-field-group">
+                    <label className="review-field-label">Resposta gerada originalmente pelo modelo</label>
+                    <div className="readonly-box">
+                      {selectedItem.generated_answer || 'Não encontrei informação suficiente nos documentos consultados.'}
+                    </div>
+                  </div>
+
+                  {/* 3. Fontes Documentais Anexadas */}
+                  {(() => {
+                    const uniqueSources = deduplicateSources(selectedItem.retrieved_sources);
+                    return (
+                      <div className="review-field-group">
+                        <label className="review-field-label">
+                          Fontes documentais anexadas ({uniqueSources.length})
+                        </label>
+                        {uniqueSources.length > 0 ? (
+                          uniqueSources.map((src: SourceCitation, idx: number) => {
+                            const href = src.url || src.link || src.web_view_link;
+                            return (
+                              <div key={idx} className="source-file-row">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                                  <path d="M14 2v6h6" />
+                                </svg>
+                                {href ? (
+                                  <a href={href} target="_blank" rel="noopener noreferrer" className="source-file-name">
+                                    {src.file_name}
+                                  </a>
+                                ) : (
+                                  <span className="source-file-name" style={{ textDecoration: 'none', color: 'inherit' }}>
+                                    {src.file_name}
+                                  </span>
+                                )}
+                                {src.similarity && (
+                                  <span className="source-similarity-tag">
+                                    Similaridade: {Math.round(src.similarity * 100)}%
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <div className="readonly-box" style={{ fontSize: '12.5px', fontStyle: 'italic' }}>
+                            Nenhuma fonte documental anexada.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* 4. Resposta Oficial Validada */}
+                  <div className="review-field-group">
+                    <div className="review-field-label-row">
+                      <label className="review-field-label" htmlFor="validated-answer-input">
+                        Resposta oficial validada pela curadoria
+                      </label>
+                      <span className="review-field-helper">Obrigatória para publicação</span>
+                    </div>
+                    <textarea
+                      id="validated-answer-input"
+                      className="review-textarea"
+                      placeholder="Redija a resposta oficial institucional homologada..."
+                      value={validatedAnswerText}
+                      onChange={(e) => setValidatedAnswerText(e.target.value)}
+                      disabled={isPublished || actionLoading}
+                      readOnly={isPublished}
+                      data-testid="validated-answer-textarea"
+                    />
+                  </div>
+
+                  {/* 5. Anotações do Curador */}
+                  <div className="review-field-group">
+                    <label className="review-field-label" htmlFor="reviewer-notes-input">
+                      Anotações do curador / Justificativa
+                    </label>
+                    <input
+                      id="reviewer-notes-input"
+                      type="text"
+                      className="review-input"
+                      placeholder="Ex.: Validado com base no Manual SGQ Rev04, Seção 3.2"
+                      value={reviewerNotesText}
+                      onChange={(e) => setReviewerNotesText(e.target.value)}
+                      disabled={isPublished || actionLoading}
+                      readOnly={isPublished}
+                    />
+                  </div>
+                </div>
+
+                {/* Barra de Ações (Na Base do Painel de Revisão) */}
+                <footer className="review-actions">
+                  {!isPublished ? (
+                    <>
+                      <div className="action-group">
+                        <button
+                          type="button"
+                          className="btn-curation btn-curation--draft"
+                          onClick={handleSaveAnswer}
+                          disabled={actionLoading}
+                          data-testid="save-answer-btn"
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z" />
+                            <path d="M17 21v-8H7v8M7 3v5h9V3" />
+                          </svg>
+                          <span>Salvar rascunho</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn-curation btn-curation--reject"
+                          onClick={handleReject}
+                          disabled={actionLoading}
+                          data-testid="reject-item-btn"
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="m15 9-6 6m0-6 6 6" />
+                          </svg>
+                          <span>Rejeitar</span>
+                        </button>
+                      </div>
+
+                      <div className="action-group">
+                        <button
+                          type="button"
+                          className="btn-curation btn-curation--approve"
+                          onClick={handleApprove}
+                          disabled={actionLoading}
+                          data-testid="approve-item-btn"
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="m8 12 3 3 5-6" />
+                          </svg>
+                          <span>Aprovar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn-curation btn-curation--publish"
+                          onClick={handlePublish}
+                          disabled={actionLoading || !validatedAnswerText.trim()}
+                          data-testid="publish-item-btn"
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M7 17H5a4 4 0 0 1-.9-7.9 7 7 0 0 1 13.6-2A5 5 0 0 1 19 17h-2M12 21V12m-4 4 4-4 4 4" />
+                          </svg>
+                          <span>Publicar no acervo</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: '12px' }}>
+                      <span style={{ fontSize: '12.5px', color: 'var(--curation-text-secondary)' }}>
+                        Este registro foi homologado e sua resposta é imutável no acervo.
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-curation btn-curation--approve"
+                        onClick={handlePublish}
+                        disabled={actionLoading}
+                        data-testid="resync-published-item-btn"
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M7 17H5a4 4 0 0 1-.9-7.9 7 7 0 0 1 13.6-2A5 5 0 0 1 19 17h-2M12 21V12m-4 4 4-4 4 4" />
+                        </svg>
+                        <span>{actionLoading ? 'Sincronizando…' : 'Sincronizar acervo'}</span>
+                      </button>
+                    </div>
+                  )}
+                </footer>
+              </>
+            ) : (
+              <div style={{ display: 'grid', placeItems: 'center', height: '100%', color: 'var(--curation-text-secondary)', fontSize: '13.5px' }}>
+                Selecione um registro na fila à esquerda para revisar.
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
     </div>
   );
 };

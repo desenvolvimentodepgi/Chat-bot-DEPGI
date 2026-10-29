@@ -1,20 +1,81 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LoginScreen } from '../pages/LoginScreen';
 import { AuthProvider } from '../context/AuthContext';
 import { api } from '../services/api';
 
 describe('LoginScreen Component', () => {
-  it('renderiza os campos de e-mail institucional, senha e botão de entrar', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('renderiza os campos de login, senha, alternância de visibilidade e botão entrar com acessibilidade correta', () => {
     render(
       <AuthProvider>
         <LoginScreen />
       </AuthProvider>
     );
 
-    expect(screen.getByLabelText(/E-mail Institucional/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Senha de Acesso/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Entrar no Sistema/i })).toBeInTheDocument();
+    const loginInput = screen.getByLabelText(/^Login$/i);
+    expect(loginInput).toBeInTheDocument();
+    expect(loginInput).toHaveAttribute('id', 'login');
+    expect(loginInput).toHaveAttribute('name', 'login');
+
+    const passwordInput = screen.getByLabelText(/^Senha$/i);
+    expect(passwordInput).toBeInTheDocument();
+    expect(passwordInput).toHaveAttribute('id', 'password');
+    expect(passwordInput).toHaveAttribute('name', 'password');
+    expect(passwordInput).toHaveAttribute('type', 'password');
+
+    const toggleBtn = screen.getByRole('button', { name: /Mostrar senha/i });
+    expect(toggleBtn).toBeInTheDocument();
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+
+    expect(screen.getByRole('button', { name: /Entrar/i })).toBeInTheDocument();
+
+    const forgotLink = screen.getByRole('link', { name: /Esqueceu a senha\?/i });
+    expect(forgotLink).toBeInTheDocument();
+    expect(forgotLink).toHaveAttribute('href', '/recuperar-senha');
+  });
+
+  it('alterna a visibilidade da senha entre password e text', () => {
+    render(
+      <AuthProvider>
+        <LoginScreen />
+      </AuthProvider>
+    );
+
+    const passwordInput = screen.getByLabelText(/^Senha$/i);
+    const toggleBtn = screen.getByRole('button', { name: /Mostrar senha/i });
+
+    expect(passwordInput).toHaveAttribute('type', 'password');
+
+    fireEvent.click(toggleBtn);
+    expect(passwordInput).toHaveAttribute('type', 'text');
+    expect(toggleBtn).toHaveAttribute('aria-label', 'Ocultar senha');
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(toggleBtn);
+    expect(passwordInput).toHaveAttribute('type', 'password');
+    expect(toggleBtn).toHaveAttribute('aria-label', 'Mostrar senha');
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('exibe erro de campo obrigatório se tentar enviar vazio', async () => {
+    render(
+      <AuthProvider>
+        <LoginScreen />
+      </AuthProvider>
+    );
+
+    const submitBtn = screen.getByRole('button', { name: /Entrar/i });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      const errorMsgs = screen.getAllByText(/Preencha este campo\./i);
+      expect(errorMsgs.length).toBeGreaterThanOrEqual(1);
+    });
   });
 
   it('bloqueia submissão com e-mail que não pertence ao domínio @emserh.ma.gov.br', async () => {
@@ -24,11 +85,11 @@ describe('LoginScreen Component', () => {
       </AuthProvider>
     );
 
-    const emailInput = screen.getByLabelText(/E-mail Institucional/i);
-    const passwordInput = screen.getByLabelText(/Senha de Acesso/i);
-    const submitBtn = screen.getByRole('button', { name: /Entrar no Sistema/i });
+    const loginInput = screen.getByLabelText(/^Login$/i);
+    const passwordInput = screen.getByLabelText(/^Senha$/i);
+    const submitBtn = screen.getByRole('button', { name: /Entrar/i });
 
-    fireEvent.change(emailInput, { target: { value: 'usuario@gmail.com' } });
+    fireEvent.change(loginInput, { target: { value: 'usuario@gmail.com' } });
     fireEvent.change(passwordInput, { target: { value: 'SenhaSegura123!' } });
     fireEvent.click(submitBtn);
 
@@ -48,11 +109,11 @@ describe('LoginScreen Component', () => {
       </AuthProvider>
     );
 
-    const emailInput = screen.getByLabelText(/E-mail Institucional/i);
-    const passwordInput = screen.getByLabelText(/Senha de Acesso/i);
-    const submitBtn = screen.getByRole('button', { name: /Entrar no Sistema/i });
+    const loginInput = screen.getByLabelText(/^Login$/i);
+    const passwordInput = screen.getByLabelText(/^Senha$/i);
+    const submitBtn = screen.getByRole('button', { name: /Entrar/i });
 
-    fireEvent.change(emailInput, { target: { value: 'colaborador@emserh.ma.gov.br' } });
+    fireEvent.change(loginInput, { target: { value: 'colaborador@emserh.ma.gov.br' } });
     fireEvent.change(passwordInput, { target: { value: 'SenhaIncorreta' } });
     fireEvent.click(submitBtn);
 
@@ -82,11 +143,11 @@ describe('LoginScreen Component', () => {
       </AuthProvider>
     );
 
-    const emailInput = screen.getByLabelText(/E-mail Institucional/i);
-    const passwordInput = screen.getByLabelText(/Senha de Acesso/i);
-    const submitBtn = screen.getByRole('button', { name: /Entrar no Sistema/i });
+    const loginInput = screen.getByLabelText(/^Login$/i);
+    const passwordInput = screen.getByLabelText(/^Senha$/i);
+    const submitBtn = screen.getByRole('button', { name: /Entrar/i });
 
-    fireEvent.change(emailInput, { target: { value: 'colaborador@emserh.ma.gov.br' } });
+    fireEvent.change(loginInput, { target: { value: 'colaborador@emserh.ma.gov.br' } });
     fireEvent.change(passwordInput, { target: { value: 'SenhaCorreta123' } });
     fireEvent.click(submitBtn);
 
