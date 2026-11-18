@@ -1,0 +1,20 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/Scripts/python.exe",
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}/backend",
+    "${workspaceFolder}/scripts",
+    "${workspaceFolder}/scripts/diagnostics"
+  ],
+  "python.autoComplete.extraPaths": [
+    "${workspaceFolder}/backend",
+    "${workspaceFolder}/scripts",
+    "${workspaceFolder}/scripts/diagnostics"
+  ],
+  "pyrefly.pythonPath": "${workspaceFolder}/backend/.venv/Scripts/python.exe",
+  "pyrefly.searchPath": [
+    "${workspaceFolder}/backend",
+    "${workspaceFolder}/scripts",
+    "${workspaceFolder}/scripts/diagnostics"
+  ],
+  "python.analysis.diagnosticsSource": "Pylance + Pyrefly"
+}

@@ -37,7 +37,8 @@ node_modules/
 .npm/
 
 # IDEs e sistema
-.vscode/
+.vscode/*
+!.vscode/settings.json
 .idea/
 .DS_Store
 Thumbs.db
@@ -46,7 +47,7 @@ Thumbs.db
 /models/
 *.gguf
 
-# Artefatos de diagnóstico e resultados locais
+# Artefatos de diagnÃ³stico e resultados locais
 scratch/
 chunks_inspect.txt
 p1_chunks.json
